@@ -1,112 +1,102 @@
-
 <!DOCTYPE html>
-<html lang="am">
+<html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Lyrivo - Lyrics Display Editor</title>
-    <link rel="stylesheet" href="/static/style.css">
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0f17" />
+  <title>Lyrivo — Lyrics Editor</title>
+  <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
+  <div class="app-shell">
+    <!-- Top App Bar -->
+    <header class="app-header">
+      <div class="brand">
+        <div class="brand-logo">L</div>
+        <div>
+          <h1>LYRIVO</h1>
+          <p class="subtitle">Lyrics Display & Timing Editor</p>
+        </div>
+      </div>
+      <a href="./studio.html" class="studio-pill">
+        <span>Studio</span>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+          <path d="M5 12h14M13 5l7 7-7 7"/>
+        </svg>
+      </a>
+    </header>
 
-    <main class="editor-container">
+    <!-- Live Counter Bar -->
+    <div class="stats-bar">
+      <div class="stat-chip">
+        <span id="word-count">0 Words</span>
+      </div>
+      <div class="stat-divider">•</div>
+      <div class="stat-chip">
+        <span id="phrase-count">0 Phrases</span>
+      </div>
+    </div>
 
-        <header class="editor-header">
-            <div>
-                <h1>LYRIVO</h1>
-                <p>Lyrics Display Editor</p>
-            </div>
-            <div class="header-actions">
-                <span class="word-count" id="wordCount">0 Words · 0 Phrases</span>
-                <a href="/studio" id="studioLink" class="studio-link">Video Template Studio</a>
-            </div>
-        </header>
+    <main class="app-content">
+      <!-- Card 1: Song Connection -->
+      <section class="app-card">
+        <div class="card-header">
+          <h2>Song Connection</h2>
+          <span class="badge">Backend</span>
+        </div>
+        <div class="form-grid">
+          <div class="input-group">
+            <label for="song-filename">Song Filename</label>
+            <input type="text" id="song-filename" placeholder="e.g. my_song.mp3" />
+          </div>
+          <div class="input-group">
+            <label for="api-key">API Key</label>
+            <input type="password" id="api-key" placeholder="Enter your API key" />
+          </div>
+        </div>
+        <button id="load-timings-btn" class="btn btn-secondary">Load Word Timings</button>
+      </section>
 
-        <section class="connection-section">
-            <h2>Song Connection</h2>
+      <!-- Card 2: Song Upload -->
+      <section class="app-card">
+        <div class="card-header">
+          <h2>Song Upload</h2>
+          <span class="badge">MP3 / WAV</span>
+        </div>
+        <div class="file-drop">
+          <input type="file" id="song-file-input" accept="audio/*" />
+          <p class="file-hint">Select an audio track from your device</p>
+        </div>
+        <button id="upload-song-btn" class="btn btn-primary">Upload Song</button>
+        <div id="upload-status" class="status-msg"></div>
+      </section>
 
-            <label for="songFilename">Song Filename</label>
-            <input
-                type="text"
-                id="songFilename"
-                placeholder="Enter uploaded song filename"
-            >
+      <!-- Card 3: Lyrics Editor -->
+      <section class="app-card">
+        <div class="card-header">
+          <h2>Lyrics Editor</h2>
+          <span class="badge">Lines & Stanzas</span>
+        </div>
+        <div class="input-group">
+          <label for="lyrics-input">Song Lyrics (one line per row)</label>
+          <textarea id="lyrics-input" rows="8" placeholder="Paste or type your song lyrics here...&#10;Leave an empty line between stanzas."></textarea>
+        </div>
+        <div class="btn-row">
+          <button id="save-lyrics-btn" class="btn btn-secondary">Save Lyrics</button>
+          <button id="generate-timings-btn" class="btn btn-accent">Generate Word Timings</button>
+        </div>
+      </section>
 
-            <label for="apiKey">API Key</label>
-            <input
-                type="password"
-                id="apiKey"
-                placeholder="Enter your API key"
-                autocomplete="off"
-            >
-
-            <button id="loadTimingsBtn">Load Word Timings</button>
-            <p id="connectionStatus" aria-live="polite"></p>
-        </section>
-
-        
-<section class="connection-section">
-    <h2>Song Upload</h2>
-    <label for="songFile">Select Song (MP3/WAV)</label>
-    <input type="file" id="songFile" accept=".mp3,.wav,audio/mpeg,audio/wav">
-    <button type="button" id="uploadSongBtn">Upload Song</button>
-    <p id="uploadStatus" aria-live="polite"></p>
-</section>
-
-<section class="connection-section">
-    <h2>Lyrics Editor</h2>
-    <label for="lyricsText">Song Lyrics</label>
-    <textarea
-        id="lyricsText"
-        class="lyrics-textarea"
-        placeholder="Paste or type the song lyrics here. Each lyric line should be on a new line."
-        rows="12"
-    ></textarea>
-    <button type="button" id="saveLyricsBtn">Save Lyrics</button>
-<button type="button" id="generateTimingsBtn">Generate Word Timings</button>
-<p id="timingGenerationStatus" aria-live="polite"></p>
-    <p id="lyricsStatus" aria-live="polite"></p>
-</section>
-
-<section class="connection-section metadata-section">
-            <h2>Song Information</h2>
-
-            <label for="songTitle">Song Title</label>
-            <input type="text" id="songTitle" placeholder="Enter song title">
-
-            <label for="artistName">Artist Name</label>
-            <input type="text" id="artistName" placeholder="Enter artist name">
-
-            <label for="artistPhoto">Artist Photo</label>
-            <input type="file" id="artistPhoto" accept="image/*">
-            <img id="artistPhotoPreview" alt="Artist photo preview" hidden>
-        </section>
-
-        <section class="phrase-section">
-            <div class="section-heading">
-                <h2>Short Phrase Display</h2>
-                
-            </div>
-
-            <div class="grouping-controls">
-                <p>Select words to create a phrase.</p>
-                <button id="mergeSelectedBtn" disabled>
-                    Merge Selected
-                </button>
-            </div>
-
-            <div id="phraseList">
-                <!-- Word and phrase cards will appear here -->
-            </div>
-        </section>
-
-        <footer class="editor-footer">
-            <p>Word timings remain unchanged.</p>
-        </footer>
-
+      <!-- Card 4: Phrases & Timing Preview (populated by app.js) -->
+      <section class="app-card" id="phrases-section">
+        <div class="card-header">
+          <h2>Phrase & Word Timings</h2>
+        </div>
+        <div id="phrases-container" class="phrases-list"></div>
+      </section>
     </main>
+  </div>
 
-    <script src="/static/app.js"></script>
+  <script src="./app.js"></script>
 </body>
-</html>
-
+    </html>
