@@ -2,7 +2,15 @@
   "appId": "com.lyrivo.studio",
   "appName": "Lyrivo",
   "webDir": "www",
+  "backgroundColor": "#0b0f17",
+  "server": {
+    "androidScheme": "https",
+    "allowNavigation": ["*"]
+  },
   "android": {
-    "allowMixedContent": true
+    "allowMixedContent": true,
+    "backgroundColor": "#0b0f17",
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false
   }
 }
