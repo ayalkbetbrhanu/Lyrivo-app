@@ -640,6 +640,7 @@ async function getOrCreateOnnxSession(modelRecord) {
     if (ort.env && ort.env.wasm) {
         ort.env.wasm.numThreads = 1;
         ort.env.wasm.simd = true;
+        ort.env.wasm.wasmPaths = "./ort/";
     }
 
     const signature = `${modelRecord.name}:${modelRecord.size}:${modelRecord.savedAt}`;
@@ -849,7 +850,13 @@ if (generateTimingsBtn) {
             return;
         }
 
-        const words = buildLyricWords(lyrics);
+        try {
+            await LyrivoAlign.loadFidelTable("./fidel_table.json");
+        } catch (e) {
+            if (timingGenerationStatus) timingGenerationStatus.textContent = `ስህተት: ${e.message}`;
+            return;
+        }
+        const words = LyrivoAlign.buildWords(lyrics);
         if (words.length === 0) {
             if (timingGenerationStatus) {
                 timingGenerationStatus.textContent = "በግጥሙ ውስጥ ምንም ቃላት አልተገኙም።";
@@ -870,46 +877,33 @@ if (generateTimingsBtn) {
                 timingGenerationStatus.textContent = "1/3 ድምጹን በማዘጋጀት ላይ...";
             }
 
-            let samples = null;
-            let durationSec = Math.max(5, words.length * 0.45);
-            try {
-                const decoded = await decodeAudioTo16kMono(audioFile);
-                samples = decoded.samples;
-                durationSec = decoded.durationSec;
-            } catch (audioErr) {
-                console.warn("Audio decode fallback:", audioErr);
-            }
-
-            let emissionsTensor = null;
             const modelRecord = await getSavedModelRecord().catch(() => null);
-            if (modelRecord && samples && typeof ort !== "undefined") {
-                if (timingGenerationStatus) {
-                    timingGenerationStatus.textContent =
-                        `2/3 ${modelRecord.name} ሞዴልን በማስኬድ ላይ...`;
-                }
-                try {
-                    const session = await getOrCreateOnnxSession(modelRecord);
-                    const inputMeta = session.inputNames?.[0] || "input";
-                    const tensor = new ort.Tensor("float32", samples, [1, samples.length]);
-                    const outputs = await session.run({ [inputMeta]: tensor });
-                    const firstOutputName = session.outputNames?.[0];
-                    if (firstOutputName && outputs[firstOutputName]) {
-                        emissionsTensor = outputs[firstOutputName];
-                    }
-                } catch (onnxErr) {
-                    console.warn("ONNX run fallback:", onnxErr);
-                }
-            }
+            if (!modelRecord) throw new Error("መጀመሪያ MMS ሞዴሉን (.onnx) 'Save MMS Model' ብለህ አስቀምጥ።");
+            if (typeof ort === "undefined") throw new Error("ONNX engine (ort.min.js) አልተጫነም — www/ort/ ፋይሎችን አረጋግጥ።");
+
+            const decoded = await decodeAudioTo16kMono(audioFile);
+            const samples = decoded.samples;
 
             if (timingGenerationStatus) {
-                timingGenerationStatus.textContent = "3/3 የቃላት ሰዓቶችን በማዘጋጀት ላይ...";
+                timingGenerationStatus.textContent = `2/3 ሞዴሉን በመጫን ላይ... (የመጀመሪያ ጊዜ ይቆያል)`;
             }
+            const session = await getOrCreateOnnxSession(modelRecord);
 
-            const wordTimings = computeWordTimingsFromModelOrAudio(
-                words,
-                durationSec,
-                emissionsTensor
+            const { emissions, frames } = await LyrivoAlign.computeEmissions(
+                session, ort, samples,
+                (done, total) => {
+                    if (timingGenerationStatus) {
+                        timingGenerationStatus.textContent = `2/3 ድምጹን በመተንተን ላይ... ${done}/${total}`;
+                    }
+                }
             );
+
+            if (timingGenerationStatus) {
+                timingGenerationStatus.textContent = "3/3 የቃላት ሰዓቶችን በማስላት ላይ...";
+            }
+            await new Promise((r) => setTimeout(r, 30));
+
+            const wordTimings = LyrivoAlign.alignEmissions(emissions, frames, words, samples.length);
 
             nextPhraseId = 1;
             phrases = wordTimings.map(w => ({
