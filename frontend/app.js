@@ -23,21 +23,30 @@ const lyricsStatus = document.getElementById("lyricsStatus");
 const generateTimingsBtn = document.getElementById("generateTimingsBtn");
 const timingGenerationStatus = document.getElementById("timingGenerationStatus");
 
-// Optional MMS (.onnx) model upload UI elements
 const modelFileInput = document.getElementById("modelFile");
 const loadModelBtn = document.getElementById("loadModelBtn");
 const modelStatus = document.getElementById("modelStatus");
 
 let artistPhotoData = "";
 let loadedModelMeta = null;
+let cachedOrtSession = null;
+let cachedSessionSignature = "";
+
+const SAMPLE_RATE = 16000;
 
 // ===== LOCAL STORAGE HELPERS =====
-function savePhrases() {
-    const filename = songFilenameInput.value.trim();
-    if (!filename || phrases.length === 0) return;
+function getProjectKeyName() {
+    const typed = songFilenameInput?.value.trim();
+    if (typed) return typed;
+    const selectedFile = songFileInput?.files?.[0]?.name?.trim();
+    if (selectedFile) return selectedFile;
+    return "offline_default_track";
+}
 
-    const key = `lyrivo_phrases_${filename}`;
-    localStorage.setItem(key, JSON.stringify(phrases));
+function savePhrases() {
+    const keyName = getProjectKeyName();
+    if (!keyName || phrases.length === 0) return;
+    localStorage.setItem(`lyrivo_phrases_${keyName}`, JSON.stringify(phrases));
 }
 
 function metadataKey(filename) {
@@ -45,12 +54,12 @@ function metadataKey(filename) {
 }
 
 function saveSongMetadata() {
-    const filename = songFilenameInput.value.trim();
+    const filename = getProjectKeyName();
     if (!filename) return;
 
     localStorage.setItem(metadataKey(filename), JSON.stringify({
-        title: songTitleInput.value.trim(),
-        artist: artistNameInput.value.trim(),
+        title: songTitleInput?.value.trim() || "",
+        artist: artistNameInput?.value.trim() || "",
         photo: artistPhotoData
     }));
 }
@@ -61,8 +70,8 @@ function loadSongMetadata(filename) {
 
     try {
         const data = JSON.parse(saved);
-        songTitleInput.value = data.title || "";
-        artistNameInput.value = data.artist || "";
+        if (songTitleInput) songTitleInput.value = data.title || "";
+        if (artistNameInput) artistNameInput.value = data.artist || "";
         artistPhotoData = data.photo || "";
 
         if (artistPhotoData && artistPhotoPreview) {
@@ -89,13 +98,12 @@ function clearSongMetadataForm() {
 }
 
 function restorePhrases(filename) {
-    const key = `lyrivo_phrases_${filename}`;
-    const saved = localStorage.getItem(key);
+    const saved = localStorage.getItem(`lyrivo_phrases_${filename}`);
     if (!saved) return false;
 
     try {
         const restored = JSON.parse(saved);
-        if (!Array.isArray(restored)) return false;
+        if (!Array.isArray(restored) || restored.length === 0) return false;
 
         phrases = restored;
         nextPhraseId = Math.max(0, ...phrases.map(p => Number(p.id) || 0)) + 1;
@@ -142,7 +150,11 @@ async function saveModelToDevice(file) {
         const tx = db.transaction(MODEL_STORE_NAME, "readwrite");
         const store = tx.objectStore(MODEL_STORE_NAME);
         const req = store.put(record, MODEL_RECORD_KEY);
-        req.onsuccess = () => resolve(record);
+        req.onsuccess = () => {
+            cachedOrtSession = null;
+            cachedSessionSignature = "";
+            resolve(record);
+        };
         req.onerror = () => reject(req.error || new Error("Failed to save model file."));
     });
 }
@@ -177,7 +189,7 @@ async function refreshSavedModelStatus() {
             }
         } else if (modelStatus) {
             modelStatus.textContent =
-                "No MMS (.onnx) model uploaded yet. Select mms_fa_dynamic_int8.onnx.";
+                "No MMS (.onnx) model saved yet. Select mms_fa_dynamic_int8.onnx.";
         }
     } catch (error) {
         if (modelStatus) {
@@ -190,16 +202,12 @@ if (loadModelBtn && modelFileInput) {
     loadModelBtn.addEventListener("click", async () => {
         const file = modelFileInput.files?.[0];
         if (!file) {
-            if (modelStatus) {
-                modelStatus.textContent = "እባክህ መጀመሪያ የ .onnx ሞዴል ፋይል ምረጥ።";
-            }
+            if (modelStatus) modelStatus.textContent = "እባክህ መጀመሪያ የ .onnx ሞዴል ፋይል ምረጥ።";
             return;
         }
 
         if (!file.name.toLowerCase().endsWith(".onnx")) {
-            if (modelStatus) {
-                modelStatus.textContent = "የ .onnx ፋይል ብቻ ምረጥ (ለምሳሌ mms_fa_dynamic_int8.onnx)።";
-            }
+            if (modelStatus) modelStatus.textContent = "የ .onnx ፋይል ብቻ ምረጥ።";
             return;
         }
 
@@ -221,9 +229,7 @@ if (loadModelBtn && modelFileInput) {
                     `ተሳክቷል! ${saved.name} (${formatMB(saved.size)}) በስልኩ ተቀምጧል።`;
             }
         } catch (error) {
-            if (modelStatus) {
-                modelStatus.textContent = `Model Save Error: ${error.message}`;
-            }
+            if (modelStatus) modelStatus.textContent = `Model Save Error: ${error.message}`;
         } finally {
             loadModelBtn.disabled = false;
         }
@@ -279,9 +285,14 @@ if (artistPhotoInput) {
 
 if (songFilenameInput) {
     songFilenameInput.addEventListener("change", () => {
-        clearSongMetadataForm();
         const filename = songFilenameInput.value.trim();
-        if (filename) loadSongMetadata(filename);
+        clearSongMetadataForm();
+        if (filename) {
+            loadSongMetadata(filename);
+            if (restorePhrases(filename)) {
+                renderPhrases();
+            }
+        }
     });
 }
 
@@ -289,7 +300,7 @@ if (songFilenameInput) {
 function updateWordCount() {
     if (!wordCountElement) return;
     const totalWords = phrases.reduce(
-        (total, phrase) => total + phrase.words.length,
+        (total, phrase) => total + (phrase.words?.length || 0),
         0
     );
     wordCountElement.textContent =
@@ -580,254 +591,4 @@ function splitPhrase(phraseId) {
 }
 
 if (mergeSelectedBtn) {
-    mergeSelectedBtn.addEventListener("click", mergeSelectedPhrases);
-}
-
-// ===== NO-API-KEY ACTIONS =====
-if (loadTimingsBtn) {
-    loadTimingsBtn.addEventListener("click", async () => {
-        const filename = songFilenameInput?.value.trim() || "";
-
-        if (!filename) {
-            if (connectionStatus) connectionStatus.textContent = "Song Filename አስገባ።";
-            return;
-        }
-
-        if (!/^[0-9a-f]{32}\.(mp3|wav)$/.test(filename)) {
-            if (connectionStatus) connectionStatus.textContent = "የSong Filename ቅርጽ ትክክል አይደለም።";
-            return;
-        }
-
-        loadTimingsBtn.disabled = true;
-        if (connectionStatus) connectionStatus.textContent = "Word Timings በመጫን ላይ...";
-
-        try {
-            const response = await fetch(`/lyrics/${encodeURIComponent(filename)}`, {
-                method: "GET"
-            });
-
-            if (!response.ok) {
-                throw new Error(`Server Error: ${response.status}`);
-            }
-
-            const data = await response.json();
-            if (!Array.isArray(data.word_timings)) {
-                throw new Error("Word Timings አልተገኙም።");
-            }
-
-            nextPhraseId = 1;
-            phrases = data.word_timings.map(word => ({
-                id: nextPhraseId++,
-                words: [word],
-                start: word.start,
-                end: word.end
-            }));
-
-            restorePhrases(filename);
-            savePhrases();
-            renderPhrases();
-
-            const totalWords = phrases.reduce(
-                (total, phrase) => total + phrase.words.length,
-                0
-            );
-
-            if (connectionStatus) {
-                connectionStatus.textContent =
-                    `ተሳክቷል! ${totalWords} Words እና ${phrases.length} Phrases ተጭነዋል።`;
-            }
-
-            const timingCheck = checkPhraseTiming();
-            if (timingCheck.invalidPhrases.length > 0 || timingCheck.overlaps.length > 0) {
-                showTimingWarnings();
-            }
-        } catch (error) {
-            if (connectionStatus) connectionStatus.textContent = error.message;
-        } finally {
-            loadTimingsBtn.disabled = false;
-        }
-    });
-}
-
-const studioLink = document.getElementById("studioLink");
-if (studioLink) {
-    studioLink.addEventListener("click", (event) => {
-        const filename = songFilenameInput?.value.trim() || "";
-        if (filename) {
-            studioLink.href = `./studio.html?filename=${encodeURIComponent(filename)}`;
-        }
-    });
-}
-
-if (uploadSongBtn && songFileInput) {
-    uploadSongBtn.addEventListener("click", async () => {
-        const file = songFileInput.files?.[0];
-
-        if (!file) {
-            if (uploadStatus) uploadStatus.textContent = "እባክህ Song File ምረጥ።";
-            return;
-        }
-
-        const extension = file.name.split(".").pop().toLowerCase();
-        if (!["mp3", "wav"].includes(extension)) {
-            if (uploadStatus) uploadStatus.textContent = "MP3 ወይም WAV ፋይል ብቻ ይምረጡ።";
-            return;
-        }
-
-        if (file.size > 50 * 1024 * 1024) {
-            if (uploadStatus) uploadStatus.textContent = "ፋይሉ ከ50 MB መብለጥ የለበትም።";
-            return;
-        }
-
-        const formData = new FormData();
-        formData.append("file", file);
-
-        uploadSongBtn.disabled = true;
-        if (uploadStatus) uploadStatus.textContent = "ዘፈኑ በመጫን ላይ...";
-
-        try {
-            const response = await fetch("/upload", {
-                method: "POST",
-                body: formData
-            });
-
-            const data = await response.json();
-            if (!response.ok) {
-                throw new Error(data.detail || `Server Error: ${response.status}`);
-            }
-
-            if (songFilenameInput) {
-                songFilenameInput.value = data.saved_filename;
-                songFilenameInput.dispatchEvent(new Event("change"));
-            }
-
-            if (uploadStatus) {
-                uploadStatus.textContent =
-                    `ተሳክቷል! ${data.original_filename || file.name}`;
-            }
-        } catch (error) {
-            if (uploadStatus) uploadStatus.textContent = `Upload Error: ${error.message}`;
-        } finally {
-            uploadSongBtn.disabled = false;
-        }
-    });
-}
-
-if (saveLyricsBtn && lyricsTextInput) {
-    saveLyricsBtn.addEventListener("click", async () => {
-        const filename = songFilenameInput?.value.trim() || "";
-        const lyrics = lyricsTextInput.value.trim();
-
-        if (!filename || !lyrics) {
-            if (lyricsStatus) {
-                lyricsStatus.textContent = "Song Filename እና Lyrics ሁሉንም አስገባ።";
-            }
-            return;
-        }
-
-        if (!/^[0-9a-f]{32}\.(mp3|wav)$/.test(filename)) {
-            if (lyricsStatus) lyricsStatus.textContent = "Song Filename ትክክል አይደለም።";
-            return;
-        }
-
-        saveLyricsBtn.disabled = true;
-        if (lyricsStatus) lyricsStatus.textContent = "Lyrics በማስቀመጥ ላይ...";
-
-        try {
-            const response = await fetch(`/lyrics/${encodeURIComponent(filename)}`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ lyrics })
-            });
-
-            const data = await response.json();
-            if (!response.ok) {
-                throw new Error(data.detail || `Server Error: ${response.status}`);
-            }
-
-            if (lyricsStatus) {
-                lyricsStatus.textContent =
-                    `ተሳክቷል! ${data.lines} የግጥም መስመሮች ተቀምጠዋል።`;
-            }
-        } catch (error) {
-            if (lyricsStatus) lyricsStatus.textContent = `Save Error: ${error.message}`;
-        } finally {
-            saveLyricsBtn.disabled = false;
-        }
-    });
-}
-
-if (generateTimingsBtn) {
-    generateTimingsBtn.addEventListener("click", async () => {
-        const filename = songFilenameInput?.value.trim() || "";
-        const lyrics = lyricsTextInput?.value.trim() || "";
-
-        if (!filename || !lyrics) {
-            if (timingGenerationStatus) {
-                timingGenerationStatus.textContent = "Song Filename እና Lyrics ማስገባት አለብህ።";
-            }
-            return;
-        }
-
-        if (!/^[0-9a-f]{32}\.(mp3|wav)$/.test(filename)) {
-            if (timingGenerationStatus) {
-                timingGenerationStatus.textContent = "የSong Filename ቅርጽ ትክክል አይደለም።";
-            }
-            return;
-        }
-
-        const savedModel = await getSavedModelRecord();
-        if (!savedModel && timingGenerationStatus) {
-            timingGenerationStatus.textContent =
-                "ማሳሰቢያ፦ MMS (.onnx) ፋይል ገና አልተጫነም؛ local alignment ን በመሞከር ላይ...";
-        }
-
-        generateTimingsBtn.disabled = true;
-        if (timingGenerationStatus) {
-            timingGenerationStatus.textContent = "Lyrics በማስቀመጥ ላይ...";
-        }
-
-        try {
-            const saveResponse = await fetch(`/lyrics/${encodeURIComponent(filename)}`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ lyrics })
-            });
-
-            if (!saveResponse.ok) {
-                throw new Error(`Lyrics Save Error: ${saveResponse.status}`);
-            }
-
-            if (timingGenerationStatus) {
-                timingGenerationStatus.textContent =
-                    "Local MMS_FA Word Timings በማመንጨት ላይ... እባክህ ጠብቅ።";
-            }
-
-            const response = await fetch(
-                `/generate-timings-local/${encodeURIComponent(filename)}`,
-                { method: "POST" }
-            );
-
-            const result = await response.json();
-            if (!response.ok) {
-                throw new Error(result.detail || `Local Error: ${response.status}`);
-            }
-
-            if (timingGenerationStatus) {
-                timingGenerationStatus.textContent =
-                    `ተሳክቷል! ${result.total_words} Words ተመንጭተዋል። በመጫን ላይ...`;
-            }
-
-            if (loadTimingsBtn) loadTimingsBtn.click();
-        } catch (error) {
-            if (timingGenerationStatus) {
-                timingGenerationStatus.textContent = `ስህተት: ${error.message}`;
-            }
-        } finally {
-            generateTimingsBtn.disabled = false;
-        }
-    });
-}
-
-renderPhrases();
-refreshSavedModelStatus();
+    mergeSelected
