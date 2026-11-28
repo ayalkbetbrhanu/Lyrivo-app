@@ -1,0 +1,1364 @@
+<!doctype html>
+<html lang="am">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Lyrics Screen Motion — ጥፋተኛው ገላ (ቴድሮስ ታደሰ)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700;800&family=Noto+Sans+Ethiopic:wght@500;600;700;800;900&family=Roboto:wght@700;900&display=swap">
+  <style>
+    /* ==========================================================================
+       DESIGN TOKENS & ROOT VARIABLES
+       Default palette matches the reference video: Deep Teal (#004747) & Cyan (#00d4d4)
+       ========================================================================== */
+    :root {
+      --bg-top: #003f3f;
+      --bg-mid: #001a1a;
+      --bg-bottom: #000000;
+      --panel: #004747;
+      --panel-edge: rgba(0, 230, 230, 0.34);
+      --cyan: #00d8d8;
+      --cyan-deep: #00c8c8;
+      --muted: #7a9696;
+      --ink: #ffffff;
+      --glow: rgba(0, 216, 216, 0.6);
+      --pill-glow: rgba(255, 255, 255, 0.5);
+      --font-display: "Noto Sans Ethiopic", "Roboto", system-ui, -apple-system, sans-serif;
+      --font-latin: "Roboto", "Inter", system-ui, sans-serif;
+      --font-ui: "Inter", "Noto Sans Ethiopic", system-ui, sans-serif;
+      color-scheme: dark;
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      height: 100%;
+      margin: 0;
+      padding: 0;
+      background: #020505;
+      color: var(--ink);
+      overflow: hidden;
+      font-family: var(--font-ui);
+    }
+
+    body {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      user-select: none;
+    }
+
+    /* ==========================================================================
+       1080x1920 PORTRAIT MOTION STAGE (RESPONSIVELY SCALED)
+       ========================================================================== */
+    #stage-wrap {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+    }
+
+    #fit {
+      position: relative;
+      width: 1080px;
+      height: 1920px;
+      flex: none;
+      overflow: hidden;
+      background: #000;
+      box-shadow: 0 30px 100px rgba(0, 0, 0, 0.92), 0 0 0 1px rgba(255, 255, 255, 0.06);
+      transform-origin: center center;
+    }
+
+    /* Studio Atmosphere Background matching the reference video gradient & depth */
+    .bg {
+      position: absolute;
+      inset: 0;
+      background:
+        radial-gradient(circle at 22% 18%, var(--bg-top) 0%, transparent 62%),
+        linear-gradient(155deg, var(--bg-top) 0%, var(--bg-mid) 46%, var(--bg-bottom) 96%);
+      transition: background 0.5s ease;
+    }
+
+    /* Subtle film vignette & light falloff so the tilted 3D card pops */
+    .bg-vignette {
+      position: absolute;
+      inset: 0;
+      background: radial-gradient(ellipse at 50% 42%, transparent 38%, rgba(0, 0, 0, 0.72) 100%);
+      pointer-events: none;
+    }
+
+    /* Ambient floating dust motes for subtle motion depth */
+    #particles {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      opacity: 0.38;
+    }
+
+    /* Vertical Drift Layer driven precisely by timeline progress */
+    #rise {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 0;
+      height: 0;
+      will-change: transform;
+    }
+
+    /* ==========================================================================
+       3D PERSPECTIVE CARD (760x1500 INTERNAL COORDINATE SYSTEM)
+       ========================================================================== */
+    #card {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 760px;
+      height: 1500px;
+      transform-origin: 0 0;
+      background: linear-gradient(175deg, var(--panel) 0%, color-mix(in srgb, var(--panel) 82%, #000 18%) 100%);
+      border-radius: 18px;
+      box-shadow:
+        -32px 42px 90px rgba(0, 0, 0, 0.78),
+        0 0 0 2.5px var(--panel-edge),
+        0 0 40px rgba(0, 212, 212, 0.12),
+        inset 0 1px 0 rgba(255, 255, 255, 0.16),
+        inset 0 -1px 0 rgba(0, 0, 0, 0.2);
+      backface-visibility: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .abs {
+      position: absolute;
+    }
+
+    /* Artist Circular Avatar with Dual Cyan Halo */
+    .avatar {
+      left: 14px;
+      top: 80px;
+      width: 152px;
+      height: 152px;
+      border-radius: 50%;
+      border: 5px solid var(--cyan);
+      box-shadow:
+        0 0 0 5px rgba(0, 216, 216, 0.18),
+        0 0 28px rgba(0, 216, 216, 0.28),
+        0 10px 28px rgba(0, 0, 0, 0.5);
+      overflow: hidden;
+      background: #cfd4d4;
+      cursor: pointer;
+    }
+
+    .avatar svg,
+    .avatar img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+
+    /* Header Typography */
+    .kicker {
+      left: 176px;
+      top: 88px;
+      font: 900 23px/1 var(--font-latin);
+      letter-spacing: 0.03em;
+      color: var(--cyan);
+      white-space: nowrap;
+      text-shadow: 0 0 16px rgba(0, 216, 216, 0.35);
+    }
+
+    .song {
+      left: 176px;
+      top: 120px;
+      font: 800 46px/1.1 var(--font-display);
+      color: var(--ink);
+      white-space: nowrap;
+      text-shadow: 0 2px 12px rgba(0, 0, 0, 0.4);
+    }
+
+    .tail {
+      left: 428px;
+      top: 152px;
+      width: 68px;
+      height: 3.5px;
+      background: linear-gradient(90deg, var(--cyan), rgba(0, 216, 216, 0.15));
+      border-radius: 2px;
+      box-shadow: 0 0 10px rgba(0, 216, 216, 0.4);
+    }
+
+    .artist {
+      left: 176px;
+      top: 186px;
+      font: 700 25px/1.15 var(--font-display);
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    /* Ornamental Divider with Center Diamond */
+    .rule {
+      height: 2.5px;
+      top: 256px;
+    }
+
+    .rule.a {
+      left: 42px;
+      width: 278px;
+      background: linear-gradient(90deg, var(--cyan), rgba(0, 216, 216, 0));
+    }
+
+    .rule.b {
+      left: 434px;
+      width: 278px;
+      background: linear-gradient(270deg, var(--cyan), rgba(0, 216, 216, 0));
+    }
+
+    .diamond {
+      left: 364px;
+      top: 245px;
+      width: 22px;
+      height: 22px;
+      border: 2.5px solid var(--cyan);
+      transform: rotate(45deg);
+      box-shadow: 0 0 14px var(--glow);
+    }
+
+    /* Navigation Pill Tabs */
+    .tab {
+      top: 332px;
+      height: 56px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font: 800 22px var(--font-display);
+      color: var(--ink);
+      border-radius: 40px;
+      border: 2.5px solid var(--cyan);
+      background: rgba(0, 36, 36, 0.4);
+      box-shadow: 0 0 14px var(--glow), inset 0 0 12px rgba(0, 200, 200, 0.22);
+      white-space: nowrap;
+      cursor: pointer;
+      transition: background 0.25s ease, border-color 0.25s ease, transform 0.2s ease, box-shadow 0.25s ease;
+    }
+
+    .tab:hover {
+      background: rgba(0, 200, 200, 0.22);
+      transform: translateY(-1px);
+    }
+
+    .tab.on {
+      background: var(--cyan-deep);
+      border-color: #ffffff;
+      color: #ffffff;
+      box-shadow: 0 0 24px var(--glow), inset 0 0 8px rgba(255, 255, 255, 0.15);
+    }
+
+    /* Left Vertical Verse Accent Lines */
+    .vline {
+      left: 38px;
+      width: 3px;
+      background: linear-gradient(180deg, var(--cyan) 0%, rgba(0, 212, 212, 0.12) 85%, rgba(0, 212, 212, 0) 100%);
+      border-radius: 2px;
+    }
+
+    /* Lyrics Container & Kinetic Word Highlight Pill */
+    .lyrics {
+      left: 66px;
+      top: 462px;
+      width: 654px;
+    }
+
+    .line {
+      position: relative;
+      font: 700 27px/42px var(--font-display);
+      white-space: nowrap;
+      color: rgba(255, 255, 255, 0.88);
+      letter-spacing: 0.012em;
+    }
+
+    .gap {
+      height: 34px;
+    }
+
+    .w {
+      display: inline-block;
+      position: relative;
+      z-index: 2;
+      transition: color 0.3s ease, text-shadow 0.3s ease;
+    }
+
+    .w.active {
+      color: #ffffff;
+      text-shadow: 0 0 16px rgba(255, 255, 255, 0.7), 0 0 4px rgba(255, 255, 255, 0.4);
+    }
+
+    /* The signature Alight Motion white pill outline that glides across word groups */
+    .hl {
+      position: absolute;
+      left: 0;
+      top: 0;
+      height: 39px;
+      width: 0;
+      border: 2.5px solid #ffffff;
+      background: rgba(255, 255, 255, 0.07);
+      border-radius: 20px;
+      box-shadow:
+        0 0 18px var(--pill-glow),
+        0 0 6px rgba(255, 255, 255, 0.25),
+        inset 0 0 12px rgba(255, 255, 255, 0.15);
+      opacity: 0;
+      z-index: 1;
+      pointer-events: none;
+      will-change: transform, width, opacity;
+    }
+
+    /* Instructional note hidden by default to match reference video cleanly */
+    .note {
+      left: 66px;
+      top: 1090px;
+      font: 500 20px var(--font-display);
+      color: rgba(160, 185, 185, 0.45);
+      display: none;
+    }
+
+    .mark {
+      left: 0;
+      width: 760px;
+      bottom: 44px;
+      text-align: center;
+      font: 900 21px var(--font-latin);
+      letter-spacing: 0.16em;
+      color: rgba(190, 215, 215, 0.58);
+    }
+
+    /* Loop Blackout Fade Overlay */
+    .fade {
+      position: absolute;
+      inset: 0;
+      background: #000000;
+      opacity: 0;
+      pointer-events: none;
+      z-index: 9;
+    }
+
+    /* ==========================================================================
+       STUDIO HUD CONTROLS (AUTO-HIDING FOR CLEAN SCREEN RECORDING)
+       ========================================================================== */
+    .hud {
+      position: fixed;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 50;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 11px 18px;
+      background: rgba(8, 16, 18, 0.88);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid rgba(0, 216, 216, 0.32);
+      border-radius: 999px;
+      box-shadow: 0 16px 48px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(255, 255, 255, 0.04);
+      transition: opacity 0.35s ease, transform 0.35s ease;
+      max-width: 95vw;
+    }
+
+    .hud.hidden-hud {
+      opacity: 0;
+      pointer-events: none;
+      transform: translateX(-50%) translateY(20px);
+    }
+
+    .hud-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 36px;
+      padding: 0 13px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.06);
+      color: #e6f4f4;
+      font: 600 13px var(--font-ui);
+      cursor: pointer;
+      white-space: nowrap;
+      transition: all 0.2s ease;
+    }
+
+    .hud-btn:hover {
+      background: rgba(0, 212, 212, 0.22);
+      border-color: var(--cyan);
+      color: #ffffff;
+    }
+
+    .hud-btn.primary {
+      background: var(--cyan-deep);
+      border-color: var(--cyan);
+      color: #001a1a;
+      font-weight: 700;
+    }
+
+    .hud-btn.primary:hover {
+      background: #14e6e6;
+    }
+
+    .scrubber-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 0 6px;
+    }
+
+    .time-label {
+      font: 600 12px/1 var(--font-latin);
+      font-variant-numeric: tabular-nums;
+      color: #a4c2c2;
+      min-width: 78px;
+      text-align: center;
+    }
+
+    input[type="range"].scrubber {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 140px;
+      height: 5px;
+      background: rgba(255, 255, 255, 0.16);
+      border-radius: 999px;
+      outline: none;
+      cursor: pointer;
+    }
+
+    input[type="range"].scrubber::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: var(--cyan);
+      border: 2px solid #fff;
+      box-shadow: 0 0 10px var(--cyan);
+      cursor: pointer;
+    }
+
+    /* Theme Dots */
+    .theme-dots {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding-left: 4px;
+      border-left: 1px solid rgba(255, 255, 255, 0.12);
+    }
+
+    .dot {
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      border: 2px solid rgba(255, 255, 255, 0.35);
+      cursor: pointer;
+      transition: transform 0.2s ease, border-color 0.2s ease;
+    }
+
+    .dot:hover,
+    .dot.active {
+      transform: scale(1.18);
+      border-color: #ffffff;
+    }
+
+    /* Restore HUD Pill when hidden */
+    #restore-hud {
+      position: fixed;
+      top: 14px;
+      right: 14px;
+      z-index: 45;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.3s ease;
+    }
+
+    #restore-hud.visible {
+      opacity: 0.45;
+      pointer-events: auto;
+    }
+
+    #restore-hud.visible:hover {
+      opacity: 1;
+    }
+
+    /* ==========================================================================
+       CUSTOMIZATION DRAWER MODAL
+       ========================================================================== */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: rgba(0, 0, 0, 0.72);
+      backdrop-filter: blur(8px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+
+    .modal-backdrop.open {
+      display: flex;
+    }
+
+    .modal {
+      width: 100%;
+      max-width: 480px;
+      max-height: 88vh;
+      overflow-y: auto;
+      background: #0a1516;
+      border: 1px solid rgba(0, 216, 216, 0.38);
+      border-radius: 18px;
+      padding: 24px;
+      box-shadow: 0 28px 80px rgba(0, 0, 0, 0.9), 0 0 0 1px rgba(255, 255, 255, 0.04);
+      color: #f0fafa;
+    }
+
+    .modal h2 {
+      margin: 0 0 14px;
+      font: 700 18px var(--font-ui);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      color: var(--cyan);
+    }
+
+    .field {
+      margin-bottom: 14px;
+    }
+
+    .field label {
+      display: block;
+      font-size: 12px;
+      font-weight: 600;
+      color: #9ab8b8;
+      margin-bottom: 6px;
+    }
+
+    .field input[type="text"],
+    .field textarea {
+      width: 100%;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 12px;
+      padding: 10px 12px;
+      color: #fff;
+      font: 600 14px var(--font-display);
+      outline: none;
+    }
+
+    .field input[type="text"]:focus,
+    .field textarea:focus {
+      border-color: var(--cyan);
+    }
+
+    .field textarea {
+      min-height: 150px;
+      line-height: 1.5;
+      resize: vertical;
+    }
+
+    .modal-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 10px;
+      margin-top: 16px;
+    }
+
+    @media (max-width: 640px) {
+      .hud {
+        padding: 8px 12px;
+        gap: 6px;
+        bottom: 12px;
+      }
+      input[type="range"].scrubber {
+        width: 85px;
+      }
+      .theme-dots {
+        display: none;
+      }
+      .time-label {
+        min-width: 68px;
+        font-size: 11px;
+      }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- 1080x1920 Portrait Motion Graphics Stage -->
+  <div id="stage-wrap">
+    <div id="fit">
+      <div class="bg"></div>
+      <canvas id="particles" width="1080" height="1920"></canvas>
+      <div class="bg-vignette"></div>
+
+      <!-- Vertical Scroll Container -->
+      <div id="rise">
+        <!-- 3D Perspective Projected Card -->
+        <div id="card">
+          <!-- Artist Avatar (Click to upload custom cover photo) -->
+          <div class="abs avatar" id="avatar-box" title="የአርቲስት ፎቶ ለመቀየር ይጫኑ">
+            <svg id="default-avatar" viewBox="0 0 120 120" aria-hidden="true">
+              <defs>
+                <linearGradient id="bgGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#e5e9e9"/>
+                  <stop offset="100%" stop-color="#9ca4a4"/>
+                </linearGradient>
+                <radialGradient id="faceGrad" cx="48%" cy="42%" r="55%">
+                  <stop offset="0%" stop-color="#5d6464"/>
+                  <stop offset="100%" stop-color="#2b3030"/>
+                </radialGradient>
+              </defs>
+              <rect width="120" height="120" fill="url(#bgGrad)"/>
+              <!-- Studio Hair Silhouette (Tewodros Tadesse classic look) -->
+              <path d="M33 48c-3-18 10-33 27-33s30 15 27 33c-2-11-11-18-27-18s-25 7-27 18z" fill="#232727"/>
+              <path d="M36 42c2-14 13-22 24-22 12 0 22 8 24 22-5-8-13-12-24-12s-19 4-24 12z" fill="#3a4040"/>
+              <!-- Face & Neck -->
+              <path d="M49 68h22v17H49z" fill="#383e3e"/>
+              <ellipse cx="60" cy="50" rx="19" ry="23" fill="url(#faceGrad)"/>
+              <!-- Subtle Facial Highlights -->
+              <path d="M47 47c4-2 8-2 11 0M62 47c3-2 7-2 11 0" stroke="#1f2323" stroke-width="2.2" stroke-linecap="round" fill="none"/>
+              <path d="M54 61c4 2.5 8 2.5 12 0" stroke="#d5dada" stroke-width="2" stroke-linecap="round" fill="none"/>
+              <!-- Crisp White Shirt Collar & Suit Jacket -->
+              <path d="M16 120c3-24 20-35 44-35s41 11 44 35z" fill="#1e2222"/>
+              <path d="M43 85l17 24 17-24c-6-2-11-3-17-3s-11 1-17 3z" fill="#f2f5f5"/>
+              <path d="M49 84l11 15 11-15" fill="none" stroke="#b8c0c0" stroke-width="1.5"/>
+            </svg>
+            <img id="custom-avatar-img" alt="Artist Cover" style="display:none;">
+          </div>
+
+          <!-- Song Metadata Header -->
+          <div class="abs kicker" id="ui-kicker">Ethiopian music</div>
+          <div class="abs song" id="ui-song">ጥፋተኛው ገላ</div>
+          <div class="abs tail" id="ui-tail"></div>
+          <div class="abs artist" id="ui-artist">ቴድሮስ ታደሰ</div>
+
+          <!-- Ornamental Cyan Divider & Diamond -->
+          <div class="abs rule a"></div>
+          <div class="abs diamond"></div>
+          <div class="abs rule b"></div>
+
+          <!-- Navigation Pill Tabs -->
+          <div class="abs tab" data-tab="0" style="left:39px;width:186px">አጠቃላይ መረጃ</div>
+          <div class="abs tab on" data-tab="1" style="left:237px;width:100px">ግጥም</div>
+          <div class="abs tab" data-tab="2" style="left:364px;width:150px">ሌሎች ቅጂዎች</div>
+          <div class="abs tab" data-tab="3" style="left:544px;width:150px">አድምጥ</div>
+
+          <!-- Left Vertical Gradient Lines -->
+          <div class="abs vline" style="top:458px;height:168px"></div>
+          <div class="abs vline" style="top:680px;height:210px"></div>
+          <div class="abs vline" style="top:928px;height:168px"></div>
+          <div class="abs vline" style="top:1132px;height:200px"></div>
+
+          <!-- Lyrics & Moving Highlight Pill -->
+          <div class="abs lyrics" id="lyrics">
+            <div class="hl" id="hl"></div>
+          </div>
+
+          <div class="abs note" id="ui-note">የራስዎን ግጥም እዚህ ይተኩ</div>
+          <div class="abs mark" id="ui-mark">WEFITWALYRICS</div>
+        </div>
+      </div>
+
+      <!-- Loop Fade-out Curtain -->
+      <div class="fade" id="fade"></div>
+    </div>
+  </div>
+
+  <!-- Restore HUD Button (when Clean Mode is active) -->
+  <button class="hud-btn" id="restore-hud" title="መቆጣጠሪያዎችን አሳይ (H)">
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+      <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>
+    </svg>
+    <span>UI አሳይ</span>
+  </button>
+
+  <!-- Floating Studio Control Bar -->
+  <div class="hud" id="hud">
+    <button class="hud-btn primary" id="btn-play" title="አጫውት / አቁም (Space)">
+      <svg id="icon-pause" width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+        <rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>
+      </svg>
+      <svg id="icon-play" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" style="display:none;">
+        <polygon points="5,3 19,12 5,21"/>
+      </svg>
+    </button>
+
+    <div class="scrubber-wrap">
+      <input type="range" class="scrubber" id="scrubber" min="0" max="47060" step="50" value="0" aria-label="Timeline Scrubber">
+      <span class="time-label" id="time-display">00:00 / 00:47</span>
+    </div>
+
+    <div class="theme-dots" title="የቀለም ገጽታዎች">
+      <button class="dot active" data-theme="teal" style="background:#00d4d4" aria-label="Teal Cyan"></button>
+      <button class="dot" data-theme="emerald" style="background:#10b981" aria-label="Emerald"></button>
+      <button class="dot" data-theme="royal" style="background:#38bdf8" aria-label="Royal Blue"></button>
+      <button class="dot" data-theme="gold" style="background:#f59e0b" aria-label="Gold"></button>
+    </div>
+
+    <button class="hud-btn" id="btn-edit" title="ግጥምና መረጃ አስተካክል">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+        <path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>
+      </svg>
+      <span>አስተካክል</span>
+    </button>
+
+    <button class="hud-btn" id="btn-clean" title="ንጹህ እይታ ለመቅዳት (H)">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+        <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/>
+        <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/>
+        <line x1="1" y1="1" x2="23" y2="23"/>
+      </svg>
+      <span>Clean</span>
+    </button>
+  </div>
+
+  <!-- Customization Drawer Modal -->
+  <div class="modal-backdrop" id="editor-modal">
+    <div class="modal">
+      <h2>
+        <span>ግጥም እና ገጽታ ማስተካከያ</span>
+        <button class="hud-btn" id="btn-close-modal" style="height:30px;padding:0 10px;">✕</button>
+      </h2>
+
+      <div class="field">
+        <label for="inp-song">የዘፈኑ ርዕስ (Song Title)</label>
+        <input type="text" id="inp-song" value="ጥፋተኛው ገላ">
+      </div>
+
+      <div class="field">
+        <label for="inp-artist">የአርቲስቱ ስም (Artist Name)</label>
+        <input type="text" id="inp-artist" value="ቴድሮስ ታደሰ">
+      </div>
+
+      <div class="field">
+        <label for="inp-mark">የታችኛው አርማ (Watermark)</label>
+        <input type="text" id="inp-mark" value="WEFITWALYRICS">
+      </div>
+
+      <div class="field">
+        <label for="inp-photo">የአርቲስት ፎቶ መቀየሪያ (Upload Cover Photo)</label>
+        <input type="file" id="inp-photo" accept="image/*" style="font-size:13px;color:#b8d4d4;">
+      </div>
+
+      <div class="field">
+        <label for="inp-lyrics">ግጥም (በባዶ መስመር አንቀጾችን ይለዩ)</label>
+        <textarea id="inp-lyrics"></textarea>
+      </div>
+
+      <div class="modal-actions">
+        <button class="hud-btn" id="btn-reset-default">ወደ መጀመሪያው መልስ</button>
+        <button class="hud-btn primary" id="btn-apply-edit">አስቀምጥና አጫውት</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      /* ========================================================================
+         1. CONSTANTS & DEFAULT AUTHENTIC SONG DATA (ጥፋተኛው ገላ - ቴድሮስ ታደሰ)
+         ======================================================================== */
+      const CARD_W = 760;
+      const CARD_H = 1500;
+      const LOOP_MS = 47060;
+
+      // Exact Amharic lyrics matching the reference video frames
+      const DEFAULT_VERSES = [
+        [
+          ["ግድ", "የለኝ", "የልቤ", "ዋሽቷል", "እንዳይሽ"],
+          ["እጣቱሽ", "ያጣነው", "ይታይ", "ለመቼ"],
+          ["ምንስ", "ያደርጋል", "ወይ"],
+          ["ሆደሰ", "ያንቺ", "አይደለም", "ወይ"]
+        ],
+        [
+          ["አልወድሽ", "ያልኩት", "ውሸቴ", "ውሸቴ"],
+          ["አንቺ", "አለሽ", "የአንገቴ", "እፎ", "እውጣ", "ቤቴ"],
+          ["ያልሆንኩት", "ብላል", "ይቅጣኝ", "ምላሴ"],
+          ["ገና", "ወድሻለው", "ይጠየቅ", "ነፍሴ"],
+          ["መውደዴን", "ይጠየቅ", "ነፍሴ"]
+        ]
+      ];
+
+      // Exact highlight word-group keyframes [lineIndex, startWordIdx, endWordIdx]
+      const DEFAULT_GROUPS = [
+        [0, 0, 2], [0, 3, 4],
+        [1, 0, 1], [1, 2, 3],
+        [2, 0, 2],
+        [3, 0, 3],
+        [4, 0, 1], [4, 2, 3],
+        [5, 0, 2], [5, 3, 5],
+        [6, 0, 1], [6, 2, 3],
+        [7, 0, 1], [7, 2, 3],
+        [8, 0, 2]
+      ];
+
+      // Exact timestamps (in seconds) when each highlight group transitions to the next
+      // Calibrated against reference video frames for tighter lip-sync feel
+      const DEFAULT_LEAVE_SEC = [
+        1.85, 4.95, 7.05, 9.65, 12.85,
+        23.55, 25.70, 28.55, 30.60, 33.55,
+        35.80, 38.65, 40.70, 43.20, 45.95
+      ];
+
+      const THEMES = {
+        teal: {
+          '--bg-top': '#003f3f',
+          '--bg-mid': '#001a1a',
+          '--panel': '#004747',
+          '--panel-edge': 'rgba(0, 230, 230, 0.34)',
+          '--cyan': '#00d8d8',
+          '--cyan-deep': '#00c8c8',
+          '--glow': 'rgba(0, 216, 216, 0.6)'
+        },
+        emerald: {
+          '--bg-top': '#024632',
+          '--bg-mid': '#012419',
+          '--panel': '#02422f',
+          '--panel-edge': 'rgba(16, 185, 129, 0.32)',
+          '--cyan': '#10b981',
+          '--cyan-deep': '#059669',
+          '--glow': 'rgba(16, 185, 129, 0.55)'
+        },
+        royal: {
+          '--bg-top': '#083358',
+          '--bg-mid': '#04192e',
+          '--panel': '#072f52',
+          '--panel-edge': 'rgba(56, 189, 248, 0.32)',
+          '--cyan': '#38bdf8',
+          '--cyan-deep': '#0284c7',
+          '--glow': 'rgba(56, 189, 248, 0.55)'
+        },
+        gold: {
+          '--bg-top': '#452704',
+          '--bg-mid': '#211202',
+          '--panel': '#3f2304',
+          '--panel-edge': 'rgba(245, 158, 11, 0.34)',
+          '--cyan': '#fbbf24',
+          '--cyan-deep': '#d97706',
+          '--glow': 'rgba(251, 191, 36, 0.52)'
+        }
+      };
+
+      /* ========================================================================
+         2. 3D PERSPECTIVE HOMOGRAPHY MATRIX (MATCHING REFERENCE VIDEO QUAD)
+         ======================================================================== */
+      function computeQuadMatrix(q) {
+        const src = [[0, 0], [CARD_W, 0], [CARD_W, CARD_H], [0, CARD_H]];
+        const A = [];
+        const b = [];
+        for (let i = 0; i < 4; i++) {
+          const [x, y] = src[i];
+          const [u, v] = q[i];
+          A.push([x, y, 1, 0, 0, 0, -u * x, -u * y]);
+          b.push(u);
+          A.push([0, 0, 0, x, y, 1, -v * x, -v * y]);
+          b.push(v);
+        }
+        for (let c = 0; c < 8; c++) {
+          let pivot = c;
+          for (let r = c + 1; r < 8; r++) {
+            if (Math.abs(A[r][c]) > Math.abs(A[pivot][c])) pivot = r;
+          }
+          [A[c], A[pivot]] = [A[pivot], A[c]];
+          [b[c], b[pivot]] = [b[pivot], b[c]];
+
+          for (let r2 = 0; r2 < 8; r2++) {
+            if (r2 === c) continue;
+            const factor = A[r2][c] / A[c][c];
+            for (let k = c; k < 8; k++) A[r2][k] -= factor * A[c][k];
+            b[r2] -= factor * b[c];
+          }
+        }
+        const h = b.map((val, idx) => val / A[idx][idx]);
+        return `matrix3d(${[
+          h[0], h[3], 0, h[6],
+          h[1], h[4], 0, h[7],
+          0,    0,    1, 0,
+          h[2], h[5], 0, 1
+        ].join(',')})`;
+      }
+
+      const cardEl = document.getElementById('card');
+      // Exact 3D perspective corners: top-left, top-right (receding), bottom-right, bottom-left
+      cardEl.style.transform = computeQuadMatrix([
+        [120, 465],
+        [880, 768],
+        [1002, 2174],
+        [160, 2414]
+      ]);
+
+      /* ========================================================================
+         3. RENDER LYRICS & COMPUTE WORD-GROUP BOUNDING BOXES
+         ======================================================================== */
+      const lyricsEl = document.getElementById('lyrics');
+      const hlEl = document.getElementById('hl');
+      const songEl = document.getElementById('ui-song');
+      const tailEl = document.getElementById('ui-tail');
+
+      let currentVerses = JSON.parse(JSON.stringify(DEFAULT_VERSES));
+      let currentGroups = JSON.parse(JSON.stringify(DEFAULT_GROUPS));
+      let currentLeaveSec = [...DEFAULT_LEAVE_SEC];
+      let lineRows = [];
+      let groupRects = [];
+
+      function positionHeaderTail() {
+        const songWidth = songEl.offsetWidth || 240;
+        tailEl.style.left = (176 + songWidth + 16) + 'px';
+      }
+
+      function renderLyrics() {
+        // Remove previous lines/gaps while preserving #hl
+        Array.from(lyricsEl.children).forEach(child => {
+          if (child !== hlEl) child.remove();
+        });
+        lineRows = [];
+
+        currentVerses.forEach((verse, vIdx) => {
+          if (vIdx > 0) {
+            const gap = document.createElement('div');
+            gap.className = 'gap';
+            lyricsEl.appendChild(gap);
+          }
+          verse.forEach(words => {
+            const lineDiv = document.createElement('div');
+            lineDiv.className = 'line';
+            words.forEach((word, wIdx) => {
+              const span = document.createElement('span');
+              span.className = 'w';
+              span.textContent = word;
+              lineDiv.appendChild(span);
+              if (wIdx < words.length - 1) {
+                lineDiv.appendChild(document.createTextNode(' '));
+              }
+            });
+            lyricsEl.appendChild(lineDiv);
+            lineRows.push(lineDiv);
+          });
+        });
+
+        measureGroupRects();
+        positionHeaderTail();
+      }
+
+      function measureGroupRects() {
+        groupRects = currentGroups.map(([rowIdx, startIdx, endIdx]) => {
+          const row = lineRows[rowIdx];
+          if (!row) return { x: 0, y: 0, w: 0, rowIdx: 0, startIdx: 0, endIdx: 0 };
+          const spans = row.querySelectorAll('.w');
+          const first = spans[startIdx] || spans[0];
+          const last = spans[endIdx] || spans[spans.length - 1];
+          const x = first.offsetLeft - 10;
+          const w = (last.offsetLeft + last.offsetWidth) - first.offsetLeft + 20;
+          const y = row.offsetTop + 1.5;
+          return { x, y, w, rowIdx, startIdx, endIdx };
+        });
+      }
+
+      function setActiveWords(groupIndex) {
+        lineRows.forEach((row, rIdx) => {
+          const spans = row.querySelectorAll('.w');
+          const activeGroup = groupIndex >= 0 ? groupRects[groupIndex] : null;
+          spans.forEach((sp, wIdx) => {
+            const isLit = activeGroup &&
+              activeGroup.rowIdx === rIdx &&
+              wIdx >= activeGroup.startIdx &&
+              wIdx <= activeGroup.endIdx;
+            sp.classList.toggle('active', Boolean(isLit));
+          });
+        });
+      }
+
+      /* ========================================================================
+         4. DETERMINISTIC TIMELINE ENGINE (SUPPORTS PLAY, PAUSE & SCRUBBING)
+         ======================================================================== */
+      const riseEl = document.getElementById('rise');
+      const fadeEl = document.getElementById('fade');
+      const scrubberEl = document.getElementById('scrubber');
+      const timeDisplayEl = document.getElementById('time-display');
+      const btnPlay = document.getElementById('btn-play');
+      const iconPause = document.getElementById('icon-pause');
+      const iconPlay = document.getElementById('icon-play');
+
+      let isPlaying = true;
+      let elapsedMs = 0;
+      let lastFrameTime = null;
+
+      function easeOutCubic(t) {
+        return 1 - Math.pow(1 - t, 3);
+      }
+
+      function easeInOutCubic(t) {
+        return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+      }
+
+      function formatTime(ms) {
+        const totalSec = Math.floor(ms / 1000);
+        const mins = String(Math.floor(totalSec / 60)).padStart(2, '0');
+        const secs = String(totalSec % 60).padStart(2, '0');
+        return `${mins}:${secs}`;
+      }
+
+      function renderAtTime(ms) {
+        const clampedMs = Math.max(0, Math.min(LOOP_MS, ms));
+        const progress = clampedMs / LOOP_MS;
+        const sec = clampedMs / 1000;
+
+        // 1. Linear upward drift of the 3D card matching reference video camera move
+        const translateY = 210 + (-675 - 210) * progress;
+        riseEl.style.transform = `translate3d(0, ${translateY.toFixed(2)}px, 0)`;
+
+        // 2. Fade curtain at the end of the ~47.06s loop
+        if (sec >= 46.7) {
+          fadeEl.style.opacity = Math.min(1, (sec - 46.7) / 0.36).toFixed(3);
+        } else if (sec <= 0.22) {
+          fadeEl.style.opacity = Math.max(0, 1 - sec / 0.22).toFixed(3);
+        } else {
+          fadeEl.style.opacity = '0';
+        }
+
+        // 3. Kinetic Highlight Pill state & smooth morphing between word groups
+        if (groupRects.length === 0) return;
+
+        const appearStart = 0.38;
+        const appearDur = 0.68;
+        const lastLeave = currentLeaveSec[currentLeaveSec.length - 1];
+        const collapseDur = 0.9;
+
+        if (sec < appearStart) {
+          // Hidden before entry
+          const g0 = groupRects[0];
+          hlEl.style.opacity = '0';
+          hlEl.style.width = '0px';
+          hlEl.style.transform = `translate3d(${g0.x + g0.w / 2}px, ${g0.y}px, 0)`;
+          setActiveWords(-1);
+        } else if (sec < appearStart + appearDur) {
+          // Expanding smoothly onto first word group
+          const t = easeOutCubic((sec - appearStart) / appearDur);
+          const g0 = groupRects[0];
+          const w = g0.w * t;
+          const x = g0.x + (g0.w - w) / 2;
+          hlEl.style.opacity = Math.min(1, t * 1.4).toFixed(3);
+          hlEl.style.width = `${w.toFixed(1)}px`;
+          hlEl.style.transform = `translate3d(${x.toFixed(1)}px, ${g0.y.toFixed(1)}px, 0)`;
+          setActiveWords(0);
+        } else if (sec >= lastLeave) {
+          // Collapsing smoothly at the end of the verse
+          const t = Math.min(1, (sec - lastLeave) / collapseDur);
+          const e = easeInOutCubic(t);
+          const gLast = groupRects[groupRects.length - 1];
+          const w = gLast.w * (1 - e);
+          const x = gLast.x + (gLast.w - w) / 2;
+          hlEl.style.opacity = Math.max(0, 1 - e).toFixed(3);
+          hlEl.style.width = `${w.toFixed(1)}px`;
+          hlEl.style.transform = `translate3d(${x.toFixed(1)}px, ${gLast.y.toFixed(1)}px, 0)`;
+          setActiveWords(t < 0.6 ? groupRects.length - 1 : -1);
+        } else {
+          // Active hopping across word groups
+          let activeIdx = 0;
+          for (let i = 0; i < currentLeaveSec.length - 1; i++) {
+            if (sec >= currentLeaveSec[i]) {
+              activeIdx = i + 1;
+            }
+          }
+
+          const target = groupRects[activeIdx];
+          let x = target.x;
+          let y = target.y;
+          let w = target.w;
+
+          // Smoothly glide from previous group during the first 0.72s after transition
+          if (activeIdx > 0) {
+            const transitionStart = currentLeaveSec[activeIdx - 1];
+            const glideDur = 0.72;
+            const dt = sec - transitionStart;
+            if (dt >= 0 && dt < glideDur) {
+              const prev = groupRects[activeIdx - 1];
+              const e = easeOutCubic(dt / glideDur);
+              x = prev.x + (target.x - prev.x) * e;
+              y = prev.y + (target.y - prev.y) * e;
+              w = prev.w + (target.w - prev.w) * e;
+            }
+          }
+
+          hlEl.style.opacity = '1';
+          hlEl.style.width = `${w.toFixed(1)}px`;
+          hlEl.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`;
+          setActiveWords(activeIdx);
+        }
+
+        // Update scrubber & clock
+        scrubberEl.value = Math.round(clampedMs);
+        timeDisplayEl.textContent = `${formatTime(clampedMs)} / 00:47`;
+      }
+
+      function tick(now) {
+        if (lastFrameTime === null) lastFrameTime = now;
+        const delta = now - lastFrameTime;
+        lastFrameTime = now;
+
+        if (isPlaying) {
+          elapsedMs += delta;
+          if (elapsedMs >= LOOP_MS) {
+            elapsedMs %= LOOP_MS;
+          }
+          renderAtTime(elapsedMs);
+        }
+        requestAnimationFrame(tick);
+      }
+
+      /* ========================================================================
+         5. AMBIENT FLOATING PARTICLES CANVAS
+         ======================================================================== */
+      const pCanvas = document.getElementById('particles');
+      const pCtx = pCanvas.getContext('2d');
+      const motes = Array.from({ length: 32 }, () => ({
+        x: Math.random() * 1080,
+        y: Math.random() * 1920,
+        r: 1.0 + Math.random() * 2.4,
+        vy: -0.14 - Math.random() * 0.32,
+        vx: (Math.random() - 0.5) * 0.18,
+        a: 0.12 + Math.random() * 0.38
+      }));
+
+      function animateParticles() {
+        pCtx.clearRect(0, 0, 1080, 1920);
+        const accent = getComputedStyle(document.documentElement).getPropertyValue('--cyan').trim() || '#00d4d4';
+        motes.forEach(m => {
+          m.x += m.vx;
+          m.y += m.vy;
+          if (m.y < -10) m.y = 1930;
+          if (m.x < -10) m.x = 1090;
+          if (m.x > 1090) m.x = -10;
+
+          pCtx.beginPath();
+          pCtx.arc(m.x, m.y, m.r, 0, Math.PI * 2);
+          pCtx.fillStyle = accent;
+          pCtx.globalAlpha = m.a;
+          pCtx.fill();
+        });
+        requestAnimationFrame(animateParticles);
+      }
+
+      /* ========================================================================
+         6. RESPONSIVE STAGE SCALING & INTERACTIVE STUDIO CONTROLS
+         ======================================================================== */
+      const fitEl = document.getElementById('fit');
+      function handleResize() {
+        const scale = Math.min(window.innerWidth / 1080, window.innerHeight / 1920);
+        fitEl.style.transform = `scale(${scale})`;
+      }
+      window.addEventListener('resize', handleResize);
+      handleResize();
+
+      function updatePlayButtonUI() {
+        iconPause.style.display = isPlaying ? 'block' : 'none';
+        iconPlay.style.display = isPlaying ? 'none' : 'block';
+      }
+
+      btnPlay.addEventListener('click', () => {
+        isPlaying = !isPlaying;
+        lastFrameTime = performance.now();
+        updatePlayButtonUI();
+      });
+
+      scrubberEl.addEventListener('input', (e) => {
+        elapsedMs = Number(e.target.value);
+        renderAtTime(elapsedMs);
+      });
+
+      // Theme switching
+      document.querySelectorAll('.dot').forEach(dot => {
+        dot.addEventListener('click', () => {
+          document.querySelectorAll('.dot').forEach(d => d.classList.remove('active'));
+          dot.classList.add('active');
+          const theme = THEMES[dot.dataset.theme];
+          if (theme) {
+            Object.entries(theme).forEach(([k, v]) => {
+              document.documentElement.style.setProperty(k, v);
+            });
+          }
+        });
+      });
+
+      // Interactive card tabs visual feedback
+      document.querySelectorAll('.tab').forEach(tab => {
+        tab.addEventListener('click', () => {
+          document.querySelectorAll('.tab').forEach(t => t.classList.remove('on'));
+          tab.classList.add('on');
+        });
+      });
+
+      // Clean Mode Toggle (Hides HUD for pure screen recording)
+      const hudEl = document.getElementById('hud');
+      const restoreHudBtn = document.getElementById('restore-hud');
+      const btnClean = document.getElementById('btn-clean');
+
+      function setCleanMode(clean) {
+        hudEl.classList.toggle('hidden-hud', clean);
+        restoreHudBtn.classList.toggle('visible', clean);
+      }
+
+      btnClean.addEventListener('click', () => setCleanMode(true));
+      restoreHudBtn.addEventListener('click', () => setCleanMode(false));
+
+      window.addEventListener('keydown', (e) => {
+        if (editorModal.classList.contains('open')) return;
+        if (e.code === 'Space') {
+          e.preventDefault();
+          isPlaying = !isPlaying;
+          lastFrameTime = performance.now();
+          updatePlayButtonUI();
+        } else if (e.key === 'h' || e.key === 'H') {
+          setCleanMode(!hudEl.classList.contains('hidden-hud'));
+        }
+      });
+
+      /* ========================================================================
+         7. LIVE LYRICS & METADATA EDITOR MODAL
+         ======================================================================== */
+      const editorModal = document.getElementById('editor-modal');
+      const btnEdit = document.getElementById('btn-edit');
+      const btnCloseModal = document.getElementById('btn-close-modal');
+      const btnApplyEdit = document.getElementById('btn-apply-edit');
+      const btnResetDefault = document.getElementById('btn-reset-default');
+      const inpSong = document.getElementById('inp-song');
+      const inpArtist = document.getElementById('inp-artist');
+      const inpMark = document.getElementById('inp-mark');
+      const inpPhoto = document.getElementById('inp-photo');
+      const inpLyrics = document.getElementById('inp-lyrics');
+      const avatarBox = document.getElementById('avatar-box');
+      const customAvatarImg = document.getElementById('custom-avatar-img');
+      const defaultAvatarSvg = document.getElementById('default-avatar');
+
+      function versesToText(verses) {
+        return verses.map(v => v.map(words => words.join(' ')).join('\n')).join('\n\n');
+      }
+
+      function parseCustomLyrics(rawText) {
+        const blocks = rawText.trim().split(/\n\s*\n/).filter(Boolean);
+        const parsedVerses = blocks.map(block =>
+          block.split('\n').map(l => l.trim()).filter(Boolean).map(l => l.split(/\s+/))
+        );
+        if (parsedVerses.length === 0) return null;
+
+        // Auto-generate word-group chunks (2-3 words per pill) & evenly spaced timestamps
+        const autoGroups = [];
+        let globalLine = 0;
+        parsedVerses.forEach(verse => {
+          verse.forEach(words => {
+            if (words.length <= 3) {
+              autoGroups.push([globalLine, 0, words.length - 1]);
+            } else {
+              const mid = Math.ceil(words.length / 2);
+              autoGroups.push([globalLine, 0, mid - 1]);
+              autoGroups.push([globalLine, mid, words.length - 1]);
+            }
+            globalLine++;
+          });
+        });
+
+        const totalGroups = autoGroups.length;
+        const autoLeave = autoGroups.map((_, idx) => {
+          const start = 1.75;
+          const end = 45.9;
+          return Number((start + ((idx + 1) / totalGroups) * (end - start)).toFixed(2));
+        });
+
+        return { parsedVerses, autoGroups, autoLeave };
+      }
+
+      inpLyrics.value = versesToText(DEFAULT_VERSES);
+
+      btnEdit.addEventListener('click', () => {
+        editorModal.classList.add('open');
+      });
+
+      avatarBox.addEventListener('click', () => {
+        inpPhoto.click();
+      });
+
+      btnCloseModal.addEventListener('click', () => {
+        editorModal.classList.remove('open');
+      });
+
+      inpPhoto.addEventListener('change', (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          customAvatarImg.src = ev.target.result;
+          customAvatarImg.style.display = 'block';
+          defaultAvatarSvg.style.display = 'none';
+        };
+        reader.readAsDataURL(file);
+      });
+
+      btnApplyEdit.addEventListener('click', () => {
+        songEl.textContent = inpSong.value.trim() || 'ጥፋተኛው ገላ';
+        document.getElementById('ui-artist').textContent = inpArtist.value.trim() || 'ቴድሮስ ታደሰ';
+        document.getElementById('ui-mark').textContent = (inpMark.value.trim() || 'WEFITWALYRICS').toUpperCase();
+
+        const raw = inpLyrics.value.trim();
+        const defaultRaw = versesToText(DEFAULT_VERSES).trim();
+        if (raw === defaultRaw) {
+          currentVerses = JSON.parse(JSON.stringify(DEFAULT_VERSES));
+          currentGroups = JSON.parse(JSON.stringify(DEFAULT_GROUPS));
+          currentLeaveSec = [...DEFAULT_LEAVE_SEC];
+        } else {
+          const parsed = parseCustomLyrics(raw);
+          if (parsed) {
+            currentVerses = parsed.parsedVerses;
+            currentGroups = parsed.autoGroups;
+            currentLeaveSec = parsed.autoLeave;
+          }
+        }
+
+        renderLyrics();
+        elapsedMs = 0;
+        isPlaying = true;
+        updatePlayButtonUI();
+        renderAtTime(0);
+        editorModal.classList.remove('open');
+      });
+
+      btnResetDefault.addEventListener('click', () => {
+        inpSong.value = 'ጥፋተኛው ገላ';
+        inpArtist.value = 'ቴድሮስ ታደሰ';
+        inpMark.value = 'WEFITWALYRICS';
+        inpLyrics.value = versesToText(DEFAULT_VERSES);
+        customAvatarImg.style.display = 'none';
+        defaultAvatarSvg.style.display = 'block';
+      });
+
+      /* ========================================================================
+         8. BOOTSTRAP AFTER FONTS READY
+         ======================================================================== */
+      function init() {
+        renderLyrics();
+        renderAtTime(0);
+        requestAnimationFrame(tick);
+        requestAnimationFrame(animateParticles);
+      }
+
+      if (document.fonts && document.fonts.ready) {
+        document.fonts.ready.then(init);
+      } else {
+        window.addEventListener('load', init);
+      }
+    })();
+  </script>
+</body>
+</html>

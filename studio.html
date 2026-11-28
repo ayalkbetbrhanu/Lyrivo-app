@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Lyrivo - Video Template Studio</title>
+    <link rel="stylesheet" href="/static/studio.css?v=8">
+</head>
+<body>
+    <main class="studio-container">
+
+        <header class="studio-header">
+            <div>
+                <h1>LYRIVO STUDIO</h1>
+                <p>Video Template Engine</p>
+            </div>
+            <a href="/">Back to Lyrics Editor</a>
+        </header>
+
+        <div class="studio-layout">
+
+            <aside class="settings-panel">
+
+                <section class="settings-section">
+                    <h2>Themes</h2>
+                    <div id="themeList" class="theme-list"></div>
+                </section>
+
+                <section class="settings-section">
+                    <h2>Custom Colors</h2>
+                    <div id="colorControls"></div>
+                </section>
+
+                <section class="settings-section">
+                    <h2>Animation Settings</h2>
+                    <div id="animationControls"></div>
+                </section>
+
+                <section class="settings-section">
+                    <h2>Project</h2>
+                    <button id="resetThemeBtn" type="button">
+                        Reset Theme
+                    </button>
+                </section>
+
+                <section class="settings-section audio-connection">
+                <h2>Song Audio</h2>
+                <label for="studioApiKey">API Key</label>
+                <input
+                    type="password"
+                    id="studioApiKey"
+                    autocomplete="off"
+                    placeholder="Enter your API Key"
+                >
+                <button id="connectAudioBtn" type="button">
+                    Connect / Load Song
+                </button>
+                <audio id="studioAudio" controls preload="none"></audio>
+                <p id="audioStatus">Song not connected</p>
+            </section>
+            </aside>
+
+            <section class="preview-panel">
+                <div class="preview-heading">
+                    <div>
+                        <h2>Live Preview</h2>
+                        <p>1080 × 1920 · Portrait</p>
+                    </div>
+                    <span id="previewStatus">Waiting for phrases</span>
+                </div>
+
+                <div class="preview-stage">
+                    <div id="videoCanvas" class="video-canvas">
+                        <div id="previewRise" class="preview-rise">
+                            <div class="preview-card">
+                                <div id="previewMotion" class="preview-motion">
+                                    <div class="song-card-header">
+            <img id="previewArtistPhoto" class="artist-avatar" alt="Artist">
+            <div class="artist-song-info">
+              <p class="music-category">Ethiopian music</p>
+              <h2 id="previewSongTitle" class="card-song-title">Song Title</h2>
+              <span class="song-title-tail"></span>
+              <p id="previewArtistName" class="card-artist-name">Artist Name</p>
+            </div>
+          </div>
+          <div class="card-divider">
+            <span></span><i></i><span></span>
+          </div>
+          <nav class="card-tabs">
+            <span>አጠቃላይ መረጃ</span>
+            <span class="active">ግጥም</span>
+            <span>ሌሎች ቅጂዎች</span>
+            <span>አድምጥ</span>
+          </nav>
+                                    <div id="previewLyrics" class="preview-lyrics">
+                                        Your lyrics will appear here
+                                    </div>
+                                    <div class="preview-highlight"></div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="preview-controls">
+                    <button id="playPreviewBtn" type="button">Play</button>
+                    <button id="pausePreviewBtn" type="button">Pause</button>
+                </div>
+            </section>
+
+        </div>
+
+    </main>
+
+    <script src="/static/studio.js?v=8"></script>
+    <script src="/static/export.js?v=3"></script>
+</body>
+</html>

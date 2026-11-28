@@ -1,0 +1,563 @@
+
+
+
+
+
+
+
+* {
+    box-sizing: border-box;
+}
+
+body {
+    margin: 0;
+    min-height: 100vh;
+    background: #071014;
+    color: #e8f5f7;
+    font-family: Arial, sans-serif;
+}
+
+.studio-container {
+    width: 100%;
+    max-width: 1600px;
+    margin: 0 auto;
+    padding: 24px;
+}
+
+.studio-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 16px;
+    margin-bottom: 24px;
+    padding-bottom: 18px;
+    border-bottom: 1px solid #19343b;
+}
+
+.studio-header h1 {
+    margin: 0;
+    color: #43d9e8;
+    font-size: 25px;
+    letter-spacing: 3px;
+}
+
+.studio-header p {
+    margin: 6px 0 0;
+    color: #8ba9af;
+    font-size: 13px;
+}
+
+.studio-header a {
+    color: #43d9e8;
+    text-decoration: none;
+    font-size: 14px;
+}
+
+.studio-layout {
+    display: grid;
+    grid-template-columns: minmax(280px, 360px) minmax(0, 1fr);
+    gap: 24px;
+    align-items: start;
+}
+
+.settings-panel,
+.preview-panel {
+    min-width: 0;
+    background: #0c1a20;
+    border: 1px solid #19343b;
+    border-radius: 14px;
+    padding: 20px;
+}
+
+.settings-section {
+    padding-bottom: 22px;
+    margin-bottom: 22px;
+    border-bottom: 1px solid #19343b;
+}
+
+.settings-section:last-child {
+    margin-bottom: 0;
+    border-bottom: none;
+}
+
+.settings-section h2,
+.preview-heading h2 {
+    margin: 0 0 14px;
+    font-size: 16px;
+    color: #d9f5f7;
+}
+
+.preview-heading {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 18px;
+}
+
+.preview-heading h2 {
+    margin-bottom: 5px;
+}
+
+.preview-heading p {
+    margin: 0;
+    color: #829da3;
+    font-size: 12px;
+}
+
+#previewStatus {
+    color: #43d9e8;
+    font-size: 12px;
+}
+
+.preview-stage {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    min-height: 500px;
+    background: radial-gradient(circle at center, #18323a 0%, #091318 70%);
+    border: 1px solid #19343b;
+    border-radius: 12px;
+}
+
+
+
+
+
+.preview-motion {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    text-align: center;
+    transform-origin: center;
+}
+
+
+
+.preview-lyrics {
+    position: absolute;
+    text-align: left;
+    left: 66px;
+    top: 470px;
+    z-index: 2;
+    width: 650px;
+    color: #f0ffff;
+    font-size: 27px;
+    font-weight: 700;
+    line-height: 40.5px;
+    white-space: nowrap;
+    overflow-wrap: normal;
+}
+
+.preview-highlight {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 0;
+    height: 36px;
+    box-sizing: border-box;
+    opacity: 0;
+    z-index: 10;
+    border: 3px solid rgba(255, 255, 255, 0.98);
+    border-radius: 22px;
+    background: transparent;
+    box-shadow:
+        0 0 10px rgba(255, 255, 255, 0.28),
+        0 0 22px rgba(65, 210, 255, 0.16);
+    pointer-events: none;
+    will-change: transform, width, opacity;
+    transition: opacity 0.2s ease;
+}
+
+.lyric-phrase,
+.lyric-word {
+    position: relative;
+    z-index: 2;
+}
+
+.lyric-phrase {
+    white-space: nowrap;
+    display: inline-block;
+    font-size: 27px;
+    line-height: 40.5px;
+    font-weight: 700;
+    margin-bottom: 0px;
+}
+
+.lyric-phrase.active .lyric-word {
+    color: #ffffff;
+    text-shadow:
+        0 0 12px rgba(255, 255, 255, 0.65),
+        0 0 5px rgba(255, 255, 255, 0.4);
+}
+
+.preview-controls {
+    display: flex;
+    justify-content: center;
+    gap: 12px;
+    margin-top: 18px;
+}
+
+.preview-controls button,
+#resetThemeBtn {
+    padding: 10px 20px;
+    color: #e8f5f7;
+    background: #12343c;
+    border: 1px solid #28616b;
+    border-radius: 8px;
+    cursor: pointer;
+}
+
+.preview-controls button:hover,
+#resetThemeBtn:hover {
+    background: #1a4a54;
+}
+
+@media (max-width: 800px) {
+    .studio-container {
+        padding: 14px;
+    }
+    .studio-layout {
+        grid-template-columns: 1fr;
+    }
+    .preview-stage {
+        min-height: 0;
+        padding: 14px;
+    }
+    
+}
+
+@media (max-width: 420px) {
+    .studio-header {
+        align-items: flex-start;
+        flex-direction: column;
+    }
+    .settings-panel,
+    .preview-panel {
+        padding: 14px;
+    }
+}
+
+/* Reference-style lyric stanzas & vertical lines */
+.lyric-stanza {
+    position: relative;
+    display: block;
+    margin-bottom: 33px;
+}
+
+.lyric-stanza:last-child {
+    margin-bottom: 0;
+}
+
+.lyric-stanza::before {
+    content: "";
+    position: absolute;
+    left: -28px;
+    top: 2px;
+    bottom: 2px;
+    width: 3px;
+    background: linear-gradient(180deg, var(--stanza-accent, #00d4d4), rgba(0,212,212,0));
+    pointer-events: none;
+}
+
+/* Song metadata header */
+.song-card-header {
+    position: absolute;
+    top: 80px;
+    left: 14px;
+    width: 720px;
+    height: 152px;
+    display: flex;
+    align-items: flex-start;
+    z-index: 5;
+}
+
+.artist-avatar {
+    width: 152px;
+    height: 152px;
+    flex: 0 0 152px;
+    border: 6px solid #00d4d4;
+    border-radius: 50%;
+    object-fit: cover;
+    filter: grayscale(100%);
+    background: #092b32;
+    box-shadow: 0 0 12px #00d8d8aa, 0 0 28px #00d8d855;
+    transform: translateZ(0);
+}
+
+.artist-song-info {
+    position: relative;
+    margin-left: 12px;
+    padding-left: 0;
+    height: 152px;
+    transform: translateZ(0);
+    text-align: left;
+}
+
+.music-category {
+    position: absolute;
+    left: 0;
+    top: 8px;
+    margin: 0;
+    color: #00d4d4;
+    font-size: 24px;
+    font-weight: 900;
+    white-space: nowrap;
+    text-shadow: none;
+}
+
+.card-song-title {
+    position: absolute;
+    left: 2px;
+    top: 42px;
+    margin: 0;
+    color: #fff;
+    text-shadow: none;
+    font-size: 44px;
+    line-height: 1.1;
+    font-weight: 800;
+    white-space: nowrap;
+}
+
+.song-title-tail {
+    position: absolute;
+    left: 214px;
+    top: 70px;
+    width: 52px;
+    height: 3px;
+    background: #00d4d4;
+}
+
+.card-artist-name {
+    position: absolute;
+    left: 2px;
+    top: 110px;
+    margin: 0;
+    color: #b9e5e5;
+    text-shadow: none;
+    font-size: 26px;
+    line-height: 1.1;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+.card-divider {
+    position: absolute;
+    top: 248px;
+    left: 42px;
+    width: 664px;
+    height: 26px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    z-index: 4;
+}
+
+.card-divider span {
+    display: block;
+    height: 3px;
+    background: #00d4d4;
+}
+
+.card-divider span:first-child {
+    width: 258px;
+    background: linear-gradient(90deg, var(--stanza-accent, #00d4d4), rgba(0,212,212,0));
+}
+
+.card-divider span:last-child {
+    width: 262px;
+    background: linear-gradient(270deg, var(--stanza-accent, #00d4d4), rgba(0,212,212,0));
+}
+
+.card-divider i {
+    width: 26px;
+    height: 26px;
+    border: 3px solid #00d4d4;
+    transform: rotate(45deg);
+    box-sizing: border-box;
+}
+
+.card-tabs {
+    position: absolute;
+    top: 338px;
+    left: 39px;
+    width: 667px;
+    height: 58px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    z-index: 5;
+}
+
+.card-tabs span {
+    height: 58px;
+    padding: 0 14px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    border: 3px solid #00d4d4;
+    border-radius: 40px;
+    color: #fff;
+    font-size: 24px;
+    font-weight: 800;
+    white-space: nowrap;
+    box-shadow: 0 0 16px var(--glow, rgba(0,199,199,.55)), inset 0 0 10px rgba(0,199,199,.28);
+    box-sizing: border-box;
+}
+
+.card-tabs span:nth-child(1) { width: 186px; }
+.card-tabs span:nth-child(2) { width: 100px; }
+.card-tabs span:nth-child(3) { width: 150px; }
+.card-tabs span:nth-child(4) { width: 150px; }
+
+.card-tabs span.active {
+    background: #00c5c5;
+    border-color: #fff;
+    box-shadow: none;
+}
+
+/* card-fix-v1 */
+/* 3D Perspective Stage Styling */
+.video-canvas {
+    position: relative;
+    width: min(100%, 360px);
+    aspect-ratio: 9 / 16;
+    overflow: hidden;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    background: #07191e;
+    border: 1px solid #28616b;
+    border-radius: 8px;
+    box-shadow: 0 12px 40px #0009;
+}
+
+.video-canvas::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    background:
+        radial-gradient(ellipse at 50% 42%, transparent 38%, rgba(0, 0, 0, 0.72) 100%),
+        radial-gradient(circle at 22% 18%, var(--canvas-glow, #004747) 0%, transparent 62%),
+        linear-gradient(155deg, var(--canvas-glow, #004747) 0%, var(--canvas-mid, #001a1a) 46%, #000000 96%);
+    opacity: 0.9;
+}
+
+.preview-rise {
+    position: absolute;
+    left: 0;
+    top: 0;
+    z-index: 1;
+    width: 1080px;
+    height: 1920px;
+    transform: scale(var(--preview-scale, 0.333333));
+    transform-origin: top left;
+    translate: 0 calc(210px * var(--preview-scale, 0.333333));
+    will-change: translate;
+}
+
+/* The card is tilted by studio.js (inline matrix3d). It must sit at 0,0
+   with origin top-left, and CSS must NOT override its transform. */
+.preview-card {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 760px;
+    height: 1500px;
+    box-sizing: border-box;
+    padding: 28px 18px;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-start;
+    align-items: center;
+    text-align: center;
+    background: linear-gradient(145deg, #004747, #092b32);
+    border: 2px solid #00d8d8;
+    border-radius: 18px;
+    transform-origin: 0 0;
+    box-shadow:
+        -32px 42px 90px rgba(0, 0, 0, 0.78),
+        0 0 40px rgba(0, 212, 212, 0.12),
+        inset 0 1px 0 rgba(255, 255, 255, 0.16),
+        inset 0 -1px 0 rgba(0, 0, 0, 0.2);
+}
+
+/* lines-v1 */
+.lyric-line {
+    display: block;
+    white-space: nowrap;
+    line-height: 40.5px;
+}
+
+/* Phones: stop Chrome from auto-enlarging text inside the 1080px design */
+html,
+.video-canvas {
+    -webkit-text-size-adjust: none;
+    text-size-adjust: none;
+}
+
+/* polish-v1 */
+/* Avatar: coloured ring + photo in grayscale, no grey halo */
+.avatar-ring {
+    position: relative;
+    width: 152px;
+    height: 152px;
+    flex: 0 0 152px;
+    padding: 6px;
+    border-radius: 50%;
+    background: linear-gradient(135deg, var(--ring-a, #00d8d8), var(--ring-b, #00d4d4));
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.42);
+    transform: translateZ(0);
+}
+
+.avatar-ring .artist-avatar {
+    display: block;
+    width: 100%;
+    height: 100%;
+    flex: none;
+    border: none;
+    border-radius: 50%;
+    box-shadow: none;
+    object-fit: cover;
+    filter: grayscale(100%);
+    background: #092b32;
+    font-size: 0;
+    color: transparent;
+}
+
+.avatar-ring.no-photo .artist-avatar {
+    visibility: hidden;
+}
+
+.avatar-ring.no-photo::after {
+    content: "\266A";
+    position: absolute;
+    inset: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 50%;
+    font-size: 76px;
+    color: rgba(255, 255, 255, 0.6);
+    background:
+        radial-gradient(circle at 35% 28%, rgba(255, 255, 255, 0.2), rgba(0, 0, 0, 0.28) 75%),
+        #0a2b30;
+}
+
+/* Soft light on the card and a faint glow on the stanza line */
+.lyric-stanza::before {
+    box-shadow: 0 0 8px var(--stanza-accent, #00d4d4);
+}
+
+.theme-list {
+    display: flex;
+    flex-wrap: wrap;
+}

@@ -1,0 +1,360 @@
+
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
+
+body {
+    background: #080d18;
+    color: #ffffff;
+    font-family: Arial, sans-serif;
+    min-height: 100vh;
+}
+
+.editor-container {
+    width: 100%;
+    max-width: 850px;
+    margin: auto;
+    padding: 24px 16px;
+}
+
+.editor-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding-bottom: 25px;
+    border-bottom: 1px solid #263449;
+}
+
+.editor-header h1 {
+    font-size: 28px;
+    letter-spacing: 4px;
+    color: #60a5fa;
+}
+
+.editor-header p {
+    color: #94a3b8;
+    margin-top: 5px;
+    font-size: 14px;
+}
+
+.word-count {
+    background: #17243a;
+    color: #93c5fd;
+    padding: 8px 12px;
+    border-radius: 8px;
+    font-size: 13px;
+}
+
+.phrase-section {
+    margin-top: 30px;
+}
+
+.section-heading {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 20px;
+}
+
+.section-heading h2 {
+    font-size: 18px;
+}
+
+button {
+    background: #2563eb;
+    color: white;
+    border: none;
+    padding: 10px 14px;
+    border-radius: 8px;
+    cursor: pointer;
+}
+
+button:hover {
+    background: #1d4ed8;
+}
+
+#phraseList {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.editor-footer {
+    margin-top: 30px;
+    padding: 16px;
+    color: #94a3b8;
+    border-top: 1px solid #263449;
+    font-size: 13px;
+}
+
+@media (max-width: 480px) {
+    .section-heading {
+        align-items: flex-start;
+        flex-direction: column;
+    }
+}
+
+.phrase-card {
+    background: #17243a;
+    border: 1px solid #263449;
+    border-radius: 12px;
+    padding: 18px;
+}
+
+.phrase-time {
+    color: #60a5fa;
+    font-size: 12px;
+    margin-bottom: 12px;
+}
+
+.phrase-text {
+    color: #ffffff;
+    font-size: 24px;
+    font-weight: 600;
+    line-height: 1.6;
+}
+
+.connection-section {
+    margin-top: 25px;
+    padding: 18px;
+    background: #111c2e;
+    border: 1px solid #263449;
+    border-radius: 12px;
+}
+
+.connection-section h2 {
+    font-size: 18px;
+    margin-bottom: 18px;
+}
+
+.connection-section label {
+    display: block;
+    color: #94a3b8;
+    font-size: 13px;
+    margin: 14px 0 7px;
+}
+
+.connection-section input {
+    width: 100%;
+    padding: 12px;
+    border: 1px solid #334155;
+    border-radius: 8px;
+    background: #080d18;
+    color: white;
+    font-size: 14px;
+    outline: none;
+}
+
+.connection-section input:focus {
+    border-color: #60a5fa;
+}
+
+#loadTimingsBtn {
+    margin-top: 16px;
+}
+
+#connectionStatus {
+    margin-top: 12px;
+    font-size: 13px;
+    color: #93c5fd;
+}
+
+.grouping-controls {
+    margin: 15px 0;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.grouping-controls p {
+    color: #94a3b8;
+    font-size: 13px;
+}
+
+#mergeSelectedBtn {
+    padding: 10px 16px;
+    border: none;
+    border-radius: 8px;
+    background: #2563eb;
+    color: white;
+    font-weight: bold;
+    cursor: pointer;
+}
+
+#mergeSelectedBtn:disabled {
+    background: #334155;
+    color: #94a3b8;
+    cursor: not-allowed;
+}
+
+.phrase-actions {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 12px;
+}
+
+.phrase-actions label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: #94a3b8;
+    font-size: 13px;
+}
+
+.phrase-select {
+    width: 18px;
+    height: 18px;
+    accent-color: #3b82f6;
+}
+
+.split-phrase-btn {
+    padding: 7px 12px;
+    border: 1px solid #475569;
+    border-radius: 7px;
+    background: #1e293b;
+    color: #93c5fd;
+    cursor: pointer;
+}
+
+.timing-controls {
+    display: flex;
+    gap: 10px;
+    margin: 12px 0;
+}
+
+.timing-input {
+    width: 100%;
+    min-width: 0;
+    padding: 10px;
+    border: 1px solid #475569;
+    border-radius: 8px;
+    background: #0f172a;
+    color: #f8fafc;
+    font-size: 14px;
+}
+
+.timing-input:focus {
+    outline: 2px solid #3b82f6;
+    border-color: #3b82f6;
+}
+
+
+.split-phrase-btn:disabled {
+    opacity: 0.35;
+    cursor: not-allowed;
+}
+
+
+.phrase-overlap {
+    border: 1px solid #f59e0b;
+}
+
+.phrase-overlap-warning {
+    color: #fbbf24;
+    font-size: 13px;
+    font-weight: bold;
+    margin-top: 10px;
+}
+
+.header-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+.studio-link {
+    display: inline-block;
+    padding: 9px 13px;
+    color: #67e8f9;
+    background: #102b32;
+    border: 1px solid #28616b;
+    border-radius: 8px;
+    text-decoration: none;
+    font-size: 13px;
+    transition: background 0.2s ease;
+}
+
+.studio-link:hover {
+    background: #1a414b;
+}
+
+@media (max-width: 520px) {
+    .editor-header {
+        align-items: flex-start;
+        gap: 14px;
+        flex-wrap: wrap;
+    }
+
+    .header-actions {
+        justify-content: flex-start;
+    }
+}
+
+/* Song metadata form */
+.metadata-section {
+    margin-top: 20px;
+}
+
+.metadata-section h2 {
+    font-size: 18px;
+    margin-bottom: 18px;
+}
+
+.metadata-section label {
+    display: block;
+    color: #94a3b8;
+    font-size: 13px;
+    margin: 14px 0 7px;
+}
+
+.metadata-section input {
+    width: 100%;
+    padding: 12px;
+    border: 1px solid #334155;
+    border-radius: 8px;
+    background: #080d18;
+    color: white;
+    font-size: 14px;
+}
+
+.metadata-section input:focus {
+    border-color: #60a5fa;
+    outline: none;
+}
+
+#artistPhotoPreview {
+    width: 90px;
+    height: 90px;
+    margin-top: 12px;
+    object-fit: cover;
+    border-radius: 50%;
+    border: 3px solid #00d4d4;
+    filter: grayscale(100%);
+}
+
+#artistPhotoPreview[hidden] {
+    display: none;
+}
+
+
+/* Lyrivo Lyrics Editor */
+.lyrics-textarea {
+    display: block;
+    width: 100%;
+    min-height: 260px;
+    box-sizing: border-box;
+    padding: 14px;
+    margin: 10px 0 14px;
+    border-radius: 10px;
+    font: inherit;
+    line-height: 1.8;
+    resize: vertical;
+}
