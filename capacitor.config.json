@@ -1,0 +1,8 @@
+{
+  "appId": "com.lyrivo.studio",
+  "appName": "Lyrivo",
+  "webDir": "www",
+  "android": {
+    "allowMixedContent": true
+  }
+}
