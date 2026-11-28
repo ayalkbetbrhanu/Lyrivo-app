@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#0b0f17" />
-  <title>Lyrivo — Lyrics Editor</title>
+  <title>Lyrivo — Offline Lyrics Studio</title>
   <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
@@ -15,10 +15,10 @@
         <div class="brand-logo">L</div>
         <div>
           <h1>LYRIVO</h1>
-          <p class="subtitle">Lyrics Display & Timing Editor</p>
+          <p class="subtitle">Offline Lyrics & Timing Engine</p>
         </div>
       </div>
-      <a href="./studio.html" class="studio-pill">
+      <a href="./studio.html" id="studioLink" class="studio-pill">
         <span>Studio</span>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
           <path d="M5 12h14M13 5l7 7-7 7"/>
@@ -29,32 +29,23 @@
     <!-- Live Counter Bar -->
     <div class="stats-bar">
       <div class="stat-chip">
-        <span id="word-count">0 Words</span>
-      </div>
-      <div class="stat-divider">•</div>
-      <div class="stat-chip">
-        <span id="phrase-count">0 Phrases</span>
+        <span id="wordCount">0 Words · 0 Phrases</span>
       </div>
     </div>
 
     <main class="app-content">
-      <!-- Card 1: Song Connection -->
+      <!-- Card 1: MMS_FA Offline Model Slot -->
       <section class="app-card">
         <div class="card-header">
-          <h2>Song Connection</h2>
-          <span class="badge">Backend</span>
+          <h2>MMS_FA Model (.onnx)</h2>
+          <span class="badge">Offline Engine</span>
         </div>
-        <div class="form-grid">
-          <div class="input-group">
-            <label for="song-filename">Song Filename</label>
-            <input type="text" id="song-filename" placeholder="e.g. my_song.mp3" />
-          </div>
-          <div class="input-group">
-            <label for="api-key">API Key</label>
-            <input type="password" id="api-key" placeholder="Enter your API key" />
-          </div>
+        <div class="file-drop">
+          <input type="file" id="modelFile" accept=".onnx" />
+          <p class="file-hint">Select mms_fa_dynamic_int8.onnx from your phone</p>
         </div>
-        <button id="load-timings-btn" class="btn btn-secondary">Load Word Timings</button>
+        <button id="loadModelBtn" class="btn btn-primary" type="button">Save MMS Model</button>
+        <div id="modelStatus" class="status-msg"></div>
       </section>
 
       <!-- Card 2: Song Upload -->
@@ -64,39 +55,70 @@
           <span class="badge">MP3 / WAV</span>
         </div>
         <div class="file-drop">
-          <input type="file" id="song-file-input" accept="audio/*" />
+          <input type="file" id="songFile" accept=".mp3,.wav,audio/*" />
           <p class="file-hint">Select an audio track from your device</p>
         </div>
-        <button id="upload-song-btn" class="btn btn-primary">Upload Song</button>
-        <div id="upload-status" class="status-msg"></div>
+        <button id="uploadSongBtn" class="btn btn-primary" type="button">Upload Song</button>
+        <div id="uploadStatus" class="status-msg"></div>
       </section>
 
-      <!-- Card 3: Lyrics Editor -->
+      <!-- Card 3: Song Connection & Metadata -->
+      <section class="app-card">
+        <div class="card-header">
+          <h2>Song & Metadata</h2>
+          <span class="badge">Local</span>
+        </div>
+        <div class="form-grid">
+          <div class="input-group">
+            <label for="songFilename">Song Filename</label>
+            <input type="text" id="songFilename" placeholder="Auto-filled after upload or enter filename" />
+          </div>
+          <div class="input-group">
+            <label for="songTitle">Song Title</label>
+            <input type="text" id="songTitle" placeholder="Enter song title" />
+          </div>
+          <div class="input-group">
+            <label for="artistName">Artist Name</label>
+            <input type="text" id="artistName" placeholder="Enter artist name" />
+          </div>
+          <div class="input-group">
+            <label for="artistPhoto">Artist Photo (Optional)</label>
+            <input type="file" id="artistPhoto" accept="image/*" />
+            <img id="artistPhotoPreview" alt="Artist preview" hidden style="width:64px;height:64px;border-radius:12px;object-fit:cover;margin-top:8px;" />
+          </div>
+        </div>
+        <button id="loadTimingsBtn" class="btn btn-secondary" type="button">Load Word Timings</button>
+        <div id="connectionStatus" class="status-msg"></div>
+      </section>
+
+      <!-- Card 4: Lyrics Editor -->
       <section class="app-card">
         <div class="card-header">
           <h2>Lyrics Editor</h2>
           <span class="badge">Lines & Stanzas</span>
         </div>
         <div class="input-group">
-          <label for="lyrics-input">Song Lyrics (one line per row)</label>
-          <textarea id="lyrics-input" rows="8" placeholder="Paste or type your song lyrics here...&#10;Leave an empty line between stanzas."></textarea>
+          <label for="lyricsText">Song Lyrics (one line per row)</label>
+          <textarea id="lyricsText" rows="8" placeholder="Paste or type your song lyrics here...&#10;Leave an empty line between stanzas."></textarea>
         </div>
         <div class="btn-row">
-          <button id="save-lyrics-btn" class="btn btn-secondary">Save Lyrics</button>
-          <button id="generate-timings-btn" class="btn btn-accent">Generate Word Timings</button>
+          <button id="saveLyricsBtn" class="btn btn-secondary" type="button">Save Lyrics</button>
+          <button id="generateTimingsBtn" class="btn btn-accent" type="button">Generate Word Timings</button>
         </div>
+        <div id="timingGenerationStatus" class="status-msg"></div>
       </section>
 
-      <!-- Card 4: Phrases & Timing Preview (populated by app.js) -->
+      <!-- Card 5: Phrase & Word Timings -->
       <section class="app-card" id="phrases-section">
         <div class="card-header">
           <h2>Phrase & Word Timings</h2>
+          <button id="mergeSelectedBtn" class="btn btn-secondary" type="button" style="width:auto;padding:6px 12px;font-size:0.8rem;" disabled>Merge Selected</button>
         </div>
-        <div id="phrases-container" class="phrases-list"></div>
+        <div id="phraseList" class="phrases-list"></div>
       </section>
     </main>
   </div>
 
   <script src="./app.js"></script>
 </body>
-    </html>
+</html>
