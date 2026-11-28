@@ -1,42 +1,35 @@
-#!/usr/bin/env python3
-"""Termux ላይ አንድ ጊዜ አሂድ:  python make_fidel_table.py [lyrics.txt]
-
-ከእውነተኛው uroman (backend የሚጠቀመው) ለእያንዳንዱ ፊደል Latin ፊደል ያወጣል
--> fidel_table.json   (ይህን ወደ www/ አስገባ፤ ትንሽ ፋይል ነው)
-
-lyrics.txt ከሰጠህ: ቃል-በቃል ሲሰራ ከሙሉ uroman ውጤት ጋር ይነጻጸራል።
-"""
-import json
-import sys
-
-from uroman import Uroman
-
-u = Uroman()
-
-RANGES = [(0x1200, 0x139F), (0x2D80, 0x2DDF), (0xAB00, 0xAB2F)]
-table = {}
-for lo, hi in RANGES:
-    for cp in range(lo, hi + 1):
-        ch = chr(cp)
-        try:
-            r = u.romanize_string(ch).strip().lower()
-        except Exception:
-            continue
-        if r and r != ch:
-            table[ch] = r
-
-with open("fidel_table.json", "w", encoding="utf-8") as f:
-    json.dump(table, f, ensure_ascii=False, separators=(",", ":"))
-print(f"fidel_table.json: {len(table)} ፊደላት")
-
-if len(sys.argv) > 1:
-    bad = 0
-    for ln, line in enumerate(open(sys.argv[1], encoding="utf-8"), 1):
-        for w in line.split():
-            full = u.romanize_string(w).strip().lower()
-            mine = "".join(table.get(c, c if c.isascii() and c.isalpha() or c == "'" else "") for c in w)
-            if full != mine:
-                bad += 1
-                print(f"መስመር {ln}: {w}  uroman={full!r}  table={mine!r}")
-    print("ሁሉም ተመሳሳይ ✓" if bad == 0 else f"{bad} ልዩነቶች (ከላይ ተዘርዝረዋል)")
-    
+name: Prepare offline assets
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: fidel_table.json
+        run: |
+          pip install uroman
+          cd frontend && python ../scripts/make_fidel_table.py
+      - name: ONNX Runtime Web files
+        run: |
+          mkdir -p frontend/ort
+          npm pack onnxruntime-web@1.19.2
+          tar -xzf onnxruntime-web-1.19.2.tgz
+          cp package/dist/ort.min.js frontend/ort/
+          for f in package/dist/*.wasm package/dist/*.mjs; do
+            case "$f" in *jsep*) ;; *) cp "$f" frontend/ort/ ;; esac
+          done
+          rm -rf package onnxruntime-web-1.19.2.tgz
+          ls -la frontend/ort
+      - name: Commit
+        run: |
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git add frontend/fidel_table.json frontend/ort
+          git commit -m "Add offline assets (fidel table + ORT)" || echo "nothing to commit"
+          git push
