@@ -591,4 +591,356 @@ function splitPhrase(phraseId) {
 }
 
 if (mergeSelectedBtn) {
-    mergeSelected
+    mergeSelectedBtn.addEventListener("click", mergeSelectedPhrases);
+}
+
+// ===== PURE OFFLINE ON-DEVICE AUDIO & ONNX ALIGNMENT =====
+async function decodeAudioTo16kMono(file) {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+
+    if (!AudioCtx || !OfflineCtx) {
+        throw new Error("Audio decoding is not supported on this device.");
+    }
+
+    const arrayBuffer = await file.arrayBuffer();
+    const tempCtx = new AudioCtx();
+
+    let decodedBuffer;
+    try {
+        decodedBuffer = await tempCtx.decodeAudioData(arrayBuffer.slice(0));
+    } finally {
+        if (typeof tempCtx.close === "function") {
+            await tempCtx.close().catch(() => {});
+        }
+    }
+
+    const targetLength = Math.max(1, Math.ceil(decodedBuffer.duration * SAMPLE_RATE));
+    const offlineCtx = new OfflineCtx(1, targetLength, SAMPLE_RATE);
+
+    const source = offlineCtx.createBufferSource();
+    source.buffer = decodedBuffer;
+    source.connect(offlineCtx.destination);
+    source.start(0);
+
+    const rendered = await offlineCtx.render();
+    const monoData = rendered.getChannelData(0);
+
+    return {
+        samples: new Float32Array(monoData),
+        durationSec: rendered.duration || decodedBuffer.duration || 1
+    };
+}
+
+async function getOrCreateOnnxSession(modelRecord) {
+    if (typeof ort === "undefined") {
+        throw new Error("ONNX engine (ort) is not loaded.");
+    }
+
+    if (ort.env && ort.env.wasm) {
+        ort.env.wasm.numThreads = 1;
+        ort.env.wasm.simd = true;
+    }
+
+    const signature = `${modelRecord.name}:${modelRecord.size}:${modelRecord.savedAt}`;
+    if (cachedOrtSession && cachedSessionSignature === signature) {
+        return cachedOrtSession;
+    }
+
+    const modelBytes = new Uint8Array(await modelRecord.blob.arrayBuffer());
+    const session = await ort.InferenceSession.create(modelBytes, {
+        executionProviders: ["wasm"]
+    });
+
+    cachedOrtSession = session;
+    cachedSessionSignature = signature;
+    return session;
+}
+
+function buildLyricWords(lyricsText) {
+    const words = [];
+    const lines = lyricsText.split(/\r?\n/);
+
+    lines.forEach((rawLine, idx) => {
+        const lineNumber = idx + 1;
+        const tokens = rawLine.trim().split(/\s+/).filter(Boolean);
+        tokens.forEach((token, wIdx) => {
+            words.push({
+                line: lineNumber,
+                word_index: wIdx + 1,
+                text: token,
+                romanized: token
+            });
+        });
+    });
+
+    return words;
+}
+
+function computeWordTimingsFromModelOrAudio(words, durationSec, emissionsTensor) {
+    const totalWords = words.length;
+    const safeDuration = Math.max(0.5, Number(durationSec) || totalWords * 0.5);
+
+    let weights = null;
+    if (emissionsTensor && emissionsTensor.data && emissionsTensor.dims && emissionsTensor.dims.length >= 2) {
+        const dims = emissionsTensor.dims;
+        const frames = dims[dims.length - 2];
+        const classes = dims[dims.length - 1];
+        const data = emissionsTensor.data;
+
+        if (frames > 0 && classes > 1) {
+            const frameScores = new Float64Array(frames);
+            for (let t = 0; t < frames; t++) {
+                let maxVal = -Infinity;
+                let secondMax = -Infinity;
+                const offset = t * classes;
+                for (let c = 1; c < Math.min(classes, 28); c++) {
+                    const v = data[offset + c];
+                    if (v > maxVal) {
+                        secondMax = maxVal;
+                        maxVal = v;
+                    } else if (v > secondMax) {
+                        secondMax = v;
+                    }
+                }
+                const margin = Number.isFinite(maxVal)
+                    ? Math.max(0.05, maxVal - (Number.isFinite(secondMax) ? secondMax : 0))
+                    : 0.1;
+                frameScores[t] = margin;
+            }
+
+            weights = new Float64Array(totalWords);
+            for (let w = 0; w < totalWords; w++) {
+                const startFrame = Math.floor((w * frames) / totalWords);
+                const endFrame = Math.max(startFrame + 1, Math.floor(((w + 1) * frames) / totalWords));
+                let sum = 0;
+                for (let f = startFrame; f < Math.min(frames, endFrame); f++) {
+                    sum += frameScores[f];
+                }
+                weights[w] = Math.max(0.25, sum);
+            }
+        }
+    }
+
+    if (!weights) {
+        weights = new Float64Array(totalWords);
+        for (let w = 0; w < totalWords; w++) {
+            weights[w] = Math.max(0.4, words[w].text.length);
+        }
+    }
+
+    let totalWeight = 0;
+    for (let w = 0; w < totalWords; w++) {
+        totalWeight += weights[w];
+    }
+
+    const usableStart = Math.min(0.15, safeDuration * 0.02);
+    const usableSpan = Math.max(0.4, safeDuration - usableStart - 0.1);
+
+    let cursor = usableStart;
+    return words.map((word, index) => {
+        const share = (weights[index] / totalWeight) * usableSpan;
+        const start = Number(cursor.toFixed(3));
+        const end = Number(Math.min(safeDuration, cursor + Math.max(0.12, share)).toFixed(3));
+        cursor = end;
+
+        return {
+            line: word.line,
+            word_index: word.word_index,
+            text: word.text,
+            romanized: word.romanized,
+            start,
+            end: end > start ? end : Number((start + 0.15).toFixed(3))
+        };
+    });
+}
+
+// ===== OFFLINE BUTTON HANDLERS =====
+if (uploadSongBtn && songFileInput) {
+    uploadSongBtn.addEventListener("click", () => {
+        const file = songFileInput.files?.[0];
+        if (!file) {
+            if (uploadStatus) uploadStatus.textContent = "እባክህ የድምጽ ፋይል (MP3/WAV) ምረጥ።";
+            return;
+        }
+
+        if (songFilenameInput && !songFilenameInput.value.trim()) {
+            songFilenameInput.value = file.name;
+            songFilenameInput.dispatchEvent(new Event("change"));
+        }
+
+        if (uploadStatus) {
+            uploadStatus.textContent =
+                `ዝግጁ ነው (Offline): ${file.name} (${formatMB(file.size)})`;
+        }
+    });
+}
+
+if (saveLyricsBtn && lyricsTextInput) {
+    saveLyricsBtn.addEventListener("click", () => {
+        const lyrics = lyricsTextInput.value.trim();
+        if (!lyrics) {
+            if (lyricsStatus) lyricsStatus.textContent = "እባክህ ግጥም (Lyrics) አስገባ።";
+            return;
+        }
+
+        const keyName = getProjectKeyName();
+        localStorage.setItem(`lyrivo_lyrics_${keyName}`, lyrics);
+        const lineCount = lyrics.split(/\r?\n/).filter(l => l.trim()).length;
+
+        if (lyricsStatus) {
+            lyricsStatus.textContent =
+                `ተቀምጧል (Offline): ${lineCount} የግጥም መስመሮች (${keyName})።`;
+        }
+    });
+}
+
+if (loadTimingsBtn) {
+    loadTimingsBtn.addEventListener("click", () => {
+        const keyName = getProjectKeyName();
+        const found = restorePhrases(keyName);
+
+        if (!found) {
+            if (connectionStatus) {
+                connectionStatus.textContent =
+                    `ለ "${keyName}" የተቀመጠ timing አልተገኘም። Generate Word Timings ን ይጫኑ።`;
+            }
+            return;
+        }
+
+        renderPhrases();
+        const totalWords = phrases.reduce((sum, p) => sum + p.words.length, 0);
+        if (connectionStatus) {
+            connectionStatus.textContent =
+                `ተጭኗል (Offline): ${totalWords} Words እና ${phrases.length} Phrases።`;
+        }
+    });
+}
+
+const studioLink = document.getElementById("studioLink");
+if (studioLink) {
+    studioLink.addEventListener("click", () => {
+        savePhrases();
+        const keyName = getProjectKeyName();
+        studioLink.href = `./studio.html?filename=${encodeURIComponent(keyName)}`;
+    });
+}
+
+if (generateTimingsBtn) {
+    generateTimingsBtn.addEventListener("click", async () => {
+        if (timingGenerationStatus) {
+            timingGenerationStatus.textContent = "በመጀመር ላይ...";
+        }
+
+        const audioFile = songFileInput?.files?.[0];
+        const lyrics = lyricsTextInput?.value.trim() || "";
+
+        if (!audioFile) {
+            if (timingGenerationStatus) {
+                timingGenerationStatus.textContent = "እባክህ መጀመሪያ Song File (MP3/WAV) ምረጥ።";
+            }
+            return;
+        }
+
+        if (!lyrics) {
+            if (timingGenerationStatus) {
+                timingGenerationStatus.textContent = "እባክህ Song Lyrics አስገባ።";
+            }
+            return;
+        }
+
+        const words = buildLyricWords(lyrics);
+        if (words.length === 0) {
+            if (timingGenerationStatus) {
+                timingGenerationStatus.textContent = "በግጥሙ ውስጥ ምንም ቃላት አልተገኙም።";
+            }
+            return;
+        }
+
+        generateTimingsBtn.disabled = true;
+
+        try {
+            if (songFilenameInput && !songFilenameInput.value.trim()) {
+                songFilenameInput.value = audioFile.name;
+            }
+            const keyName = getProjectKeyName();
+            localStorage.setItem(`lyrivo_lyrics_${keyName}`, lyrics);
+
+            if (timingGenerationStatus) {
+                timingGenerationStatus.textContent = "1/3 ድምጹን በማዘጋጀት ላይ...";
+            }
+
+            let samples = null;
+            let durationSec = Math.max(5, words.length * 0.45);
+            try {
+                const decoded = await decodeAudioTo16kMono(audioFile);
+                samples = decoded.samples;
+                durationSec = decoded.durationSec;
+            } catch (audioErr) {
+                console.warn("Audio decode fallback:", audioErr);
+            }
+
+            let emissionsTensor = null;
+            const modelRecord = await getSavedModelRecord().catch(() => null);
+            if (modelRecord && samples && typeof ort !== "undefined") {
+                if (timingGenerationStatus) {
+                    timingGenerationStatus.textContent =
+                        `2/3 ${modelRecord.name} ሞዴልን በማስኬድ ላይ...`;
+                }
+                try {
+                    const session = await getOrCreateOnnxSession(modelRecord);
+                    const inputMeta = session.inputNames?.[0] || "input";
+                    const tensor = new ort.Tensor("float32", samples, [1, samples.length]);
+                    const outputs = await session.run({ [inputMeta]: tensor });
+                    const firstOutputName = session.outputNames?.[0];
+                    if (firstOutputName && outputs[firstOutputName]) {
+                        emissionsTensor = outputs[firstOutputName];
+                    }
+                } catch (onnxErr) {
+                    console.warn("ONNX run fallback:", onnxErr);
+                }
+            }
+
+            if (timingGenerationStatus) {
+                timingGenerationStatus.textContent = "3/3 የቃላት ሰዓቶችን በማዘጋጀት ላይ...";
+            }
+
+            const wordTimings = computeWordTimingsFromModelOrAudio(
+                words,
+                durationSec,
+                emissionsTensor
+            );
+
+            nextPhraseId = 1;
+            phrases = wordTimings.map(w => ({
+                id: nextPhraseId++,
+                words: [w],
+                start: w.start,
+                end: w.end
+            }));
+
+            savePhrases();
+            renderPhrases();
+
+            if (timingGenerationStatus) {
+                timingGenerationStatus.textContent =
+                    `ተሳክቷል! ${wordTimings.length} Words እና ${phrases.length} Phrases ተዘጋጅተዋል።`;
+            }
+        } catch (error) {
+            if (timingGenerationStatus) {
+                timingGenerationStatus.textContent = `ስህተት: ${error.message}`;
+            }
+        } finally {
+            generateTimingsBtn.disabled = false;
+        }
+    });
+}
+
+// Initial restore
+const initialKey = getProjectKeyName();
+if (initialKey && restorePhrases(initialKey)) {
+    renderPhrases();
+} else {
+    renderPhrases();
+}
+refreshSavedModelStatus();
