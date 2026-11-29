@@ -860,7 +860,7 @@ async function getOrCreateOnnxSession(modelRecord) {
     if (ort.env && ort.env.wasm) {
         ort.env.wasm.numThreads = 1;
         ort.env.wasm.simd = true;
-        ort.env.wasm.wasmPaths = "./ort/";
+        ort.env.wasm.wasmPaths = new URL("./ort/", document.baseURI).href;
     }
 
     const signature = `${modelRecord.name}:${modelRecord.size}:${modelRecord.savedAt}`;
