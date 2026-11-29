@@ -1,1332 +1,1301 @@
-/* Lyrivo Studio - 3D video export (export-v1)
- *
- * Draws the lyrics card to a canvas, projects it with the same 4-corner
- * perspective as the preview (WebGL2), and records canvas + song audio with
- * WebCodecs (H.264 + AAC, exact 30 fps) with a MediaRecorder fallback. Needs studio.js first.
- */
+/* ===== ስህተት ማሳያ (ዲያግኖስቲክ): ማንኛውም JS ስህተት በስክሪኑ ላይ ይታያል ===== */
 (function () {
-    "use strict";
+    function show(msg) {
+        try {
+            let b = document.getElementById("__errBanner");
+            if (!b) {
+                b = document.createElement("div");
+                b.id = "__errBanner";
+                b.style.cssText = "position:fixed;top:0;left:0;right:0;z-index:99999;background:#b00020;color:#fff;font:12px monospace;padding:6px;white-space:pre-wrap;max-height:30vh;overflow:auto";
+                (document.body || document.documentElement).appendChild(b);
+            }
+            b.textContent += msg + "\n";
+        } catch (e) { /* ignore */ }
+    }
+    window.addEventListener("error", (e) => show("JS ስህተት: " + e.message + " (መስመር " + e.lineno + ")"));
+    window.addEventListener("unhandledrejection", (e) => show("Promise ስህተት: " + (e.reason && e.reason.message || e.reason)));
+})();
 
-    const CARD_W = 760;
-    const CARD_H = 1500;
-    const STAGE_W = 1080;
-    const STAGE_H = 1920;
-    const QUAD = [[120, 465], [880, 768], [1002, 2174], [160, 2414]];
-    const MARGIN = 8;          // transparent margin around the card texture (smooth edges)
-    const SHADOW_PAD = 160;    // padding of the blurred shadow texture
-    const FPS = 30;
+/* ===== align.js (ተካቷል) ===== */
+/* Lyrivo align.js — onnx_aligner.py + ctc_viterbi.py ወደ JS የተተረጎመ (ተመሳሳይ ውጤት) */
+(function (root) {
+  "use strict";
 
-    let exporting = false;
-    let cancelRequested = false;
-    let allowSlowExport = false;
+  const SAMPLE_RATE = 16000;
+  const NUM_LABELS = 28;
+  const LABELS = {
+    "-": 0, a: 1, i: 2, e: 3, n: 4, o: 5, u: 6, t: 7, s: 8, r: 9, m: 10, k: 11, l: 12,
+    d: 13, g: 14, h: 15, y: 16, b: 17, p: 18, w: 19, c: 20, v: 21, j: 22, z: 23, f: 24,
+    "'": 25, q: 26, x: 27
+  };
 
-    /* ------------------------------------------------------------ UI */
+  let fidelTable = null;
 
-    const controls = document.querySelector(".preview-controls");
-    if (!controls) return;
+  async function loadFidelTable(url) {
+    if (fidelTable) return fidelTable;
+    const res = await fetch(url || "./fidel_table.json");
+    if (!res.ok) throw new Error("fidel_table.json አልተገኘም (make_fidel_table.py አሂድ)");
+    fidelTable = await res.json();
+    return fidelTable;
+  }
 
-    const exportBtn = document.createElement("button");
-    exportBtn.id = "exportVideoBtn";
-    exportBtn.type = "button";
-    exportBtn.textContent = "Export Video";
+  function romanizeWord(word) {
+    let out = "";
+    for (const ch of word) {
+      if (fidelTable && fidelTable[ch] !== undefined) out += fidelTable[ch];
+      else out += ch.toLowerCase();
+    }
+    let clean = "";
+    for (const ch of out) if (LABELS[ch] !== undefined && ch !== "-") clean += ch;
+    return clean;
+  }
 
-    const qualitySelect = document.createElement("select");
-    qualitySelect.id = "exportQuality";
-    qualitySelect.setAttribute("aria-label", "Video quality");
-    qualitySelect.style.cssText =
-        "padding:10px;color:#e8f5f7;background:#12343c;border:1px solid #28616b;border-radius:8px;";
-    qualitySelect.innerHTML =
-        '<option value="1">1080 x 1920</option><option value="0.6667">720 x 1280</option>';
+  function buildWords(lyricsText) {
+    const words = [];
+    lyricsText.split(/\r?\n/).forEach((line, idx) => {
+      line.trim().split(/\s+/).filter(Boolean).forEach((text, wi) => {
+        const romanized = romanizeWord(text);
+        words.push({
+          line: idx + 1,
+          word_index: wi + 1,
+          text,
+          romanized,
+          tokens: Array.from(romanized, (c) => LABELS[c])
+        });
+      });
+    });
+    return words;
+  }
 
-    controls.append(qualitySelect, exportBtn);
-    controls.style.flexWrap = "wrap";
+  // ---- ONNX: ድምጹን በ20 ሰከንድ ቁርጥራጭ እያስኬደ emissions (T x 28) ያጣምራል ----
+  async function computeEmissions(session, ort, samples, onProgress) {
+    const CHUNK = 20 * SAMPLE_RATE;
+    const MIN_TAIL = SAMPLE_RATE; // ከ1 ሰከንድ ያነሰ ጭራ ወደ ቀዳሚው ይጨመራል
+    const bounds = [];
+    for (let s = 0; s < samples.length; s += CHUNK) bounds.push(s);
+    if (bounds.length > 1 && samples.length - bounds[bounds.length - 1] < MIN_TAIL) bounds.pop();
 
-    const progressWrap = document.createElement("div");
-    progressWrap.style.cssText =
-        "display:none;margin:14px auto 0;max-width:360px;text-align:center;font-size:13px;color:#8ba9af;";
-    progressWrap.innerHTML =
-        '<div style="height:8px;background:#12343c;border-radius:6px;overflow:hidden;">' +
-        '<div id="exportBar" style="height:100%;width:0%;background:#43d9e8;"></div></div>' +
-        '<p id="exportMsg" style="margin:8px 0 0;"></p>';
-    controls.insertAdjacentElement("afterend", progressWrap);
+    const inputName = session.inputNames[0];
+    const outputName = session.outputNames[0];
+    const parts = [];
+    let totalFrames = 0;
 
-    const exportBar = progressWrap.querySelector("#exportBar");
-    const exportMsg = progressWrap.querySelector("#exportMsg");
-
-    function setMessage(text) {
-        exportMsg.textContent = text;
-        progressWrap.style.display = "block";
+    for (let i = 0; i < bounds.length; i++) {
+      const start = bounds[i];
+      const end = i + 1 < bounds.length ? bounds[i + 1] : samples.length;
+      const chunk = samples.subarray(start, end);
+      const input = new ort.Tensor("float32", chunk, [1, chunk.length]);
+      const out = await session.run({ [inputName]: input });
+      const t = out[outputName];
+      const dims = t.dims;
+      const frames = dims[dims.length - 2];
+      const classes = dims[dims.length - 1];
+      if (classes < NUM_LABELS) throw new Error("የሞዴሉ output classes ከ28 ያነሰ ነው: " + classes);
+      const data = t.data;
+      const compact = new Float32Array(frames * NUM_LABELS);
+      for (let f = 0; f < frames; f++) {
+        for (let c = 0; c < NUM_LABELS; c++) compact[f * NUM_LABELS + c] = data[f * classes + c];
+      }
+      for (let k = 0; k < compact.length; k++) {
+        if (!Number.isFinite(compact[k])) throw new Error("ሞዴሉ ልክ ያልሆነ emissions መለሰ");
+      }
+      if (typeof t.dispose === "function") t.dispose();
+      parts.push(compact);
+      totalFrames += frames;
+      if (onProgress) onProgress(i + 1, bounds.length);
     }
 
-    exportBtn.addEventListener("click", () => {
-        if (exporting) {
-            cancelRequested = true;
+    const emissions = new Float32Array(totalFrames * NUM_LABELS);
+    let off = 0;
+    for (const p of parts) { emissions.set(p, off); off += p.length; }
+    return { emissions, frames: totalFrames };
+  }
+
+  // ---- ctc_viterbi.py ተመሳሳይ (tie-breaking ጭምር) ----
+  function bestPath(logProbs, T, states) {
+    const S = states.length;
+    const NEG = -Infinity;
+    const allowSkip = new Uint8Array(S);
+    for (let s = 2; s < S; s++) allowSkip[s] = states[s] !== 0 && states[s] !== states[s - 2] ? 1 : 0;
+
+    const back = new Uint8Array(T * S);
+    let prev = new Float32Array(S).fill(NEG);
+    let cur = new Float32Array(S);
+    prev[0] = logProbs[states[0]];
+    prev[1] = logProbs[states[1]];
+
+    for (let t = 1; t < T; t++) {
+      const rowLP = t * NUM_LABELS;
+      const rowBack = t * S;
+      for (let s = 0; s < S; s++) {
+        let best = prev[s];
+        let choice = 0;
+        if (s >= 1 && prev[s - 1] > best) { best = prev[s - 1]; choice = 1; }
+        if (allowSkip[s] && prev[s - 2] > best) { best = prev[s - 2]; choice = 2; }
+        back[rowBack + s] = choice;
+        cur[s] = best + logProbs[rowLP + states[s]];
+      }
+      const tmp = prev; prev = cur; cur = tmp;
+    }
+
+    let last = S - 1;
+    if (prev[S - 2] > prev[S - 1]) last = S - 2;
+    const path = new Int32Array(T);
+    path[T - 1] = last;
+    for (let t = T - 1; t > 0; t--) path[t - 1] = path[t] - back[t * S + path[t]];
+    return path;
+  }
+
+  function alignEmissions(emissions, frames, words, audioSamples) {
+    // log-softmax (28 labels)
+    const lp = new Float32Array(frames * NUM_LABELS);
+    for (let t = 0; t < frames; t++) {
+      const o = t * NUM_LABELS;
+      let mx = -Infinity;
+      for (let c = 0; c < NUM_LABELS; c++) if (emissions[o + c] > mx) mx = emissions[o + c];
+      let sum = 0;
+      for (let c = 0; c < NUM_LABELS; c++) sum += Math.exp(emissions[o + c] - mx);
+      const ls = Math.log(sum);
+      for (let c = 0; c < NUM_LABELS; c++) lp[o + c] = emissions[o + c] - mx - ls;
+    }
+
+    const alignable = words.filter((w) => w.tokens.length > 0);
+    if (alignable.length === 0) throw new Error("ከግጥሙ ምንም ሊጣጣም የሚችል ፊደል አልተገኘም");
+
+    const target = [0];
+    const ranges = [];
+    for (const w of alignable) {
+      const start = target.length;
+      for (const tk of w.tokens) target.push(tk);
+      ranges.push([start, target.length]);
+      target.push(0);
+    }
+    const states = new Int32Array(2 * target.length + 1);
+    for (let i = 0; i < target.length; i++) states[2 * i + 1] = target[i];
+
+    const minFrames = states.length; // ግምታዊ ዝቅተኛ
+    if (frames < Math.ceil(target.length / 2)) throw new Error("ድምጹ ለግጥሙ በጣም አጭር ነው");
+
+    const path = bestPath(lp, frames, states);
+
+    const wordOfState = new Int32Array(states.length).fill(-1);
+    ranges.forEach(([s, e], idx) => {
+      for (let st = 2 * s + 1; st < 2 * e; st += 2) wordOfState[st] = idx;
+    });
+
+    const first = new Int32Array(alignable.length).fill(-1);
+    const lastF = new Int32Array(alignable.length).fill(-1);
+    for (let t = 0; t < frames; t++) {
+      const w = wordOfState[path[t]];
+      if (w >= 0) { if (first[w] < 0) first[w] = t; lastF[w] = t; }
+    }
+
+    const frameDur = audioSamples / SAMPLE_RATE / frames;
+    const timed = new Map();
+    alignable.forEach((w, idx) => {
+      if (first[idx] < 0) throw new Error("ቃሉን ማጣጣም አልተቻለም: " + w.text);
+      timed.set(w, {
+        start: Math.round(first[idx] * frameDur * 1000) / 1000,
+        end: Math.round((lastF[idx] + 1) * frameDur * 1000) / 1000
+      });
+    });
+
+    // ፊደል የሌላቸው ቃላት (ለምሳሌ "።" ብቻ) ከቀዳሚው ቃል መጨረሻ ላይ ይቀመጣሉ
+    let cursor = 0;
+    return words.map((w) => {
+      const t = timed.get(w);
+      if (t) { cursor = t.end; }
+      const start = t ? t.start : cursor;
+      const end = t ? t.end : cursor;
+      return { line: w.line, word_index: w.word_index, text: w.text, romanized: w.romanized, start, end };
+    });
+  }
+
+  root.LyrivoAlign = { loadFidelTable, romanizeWord, buildWords, computeEmissions, bestPath, alignEmissions, SAMPLE_RATE };
+  if (typeof module !== "undefined") module.exports = root.LyrivoAlign;
+})(typeof window !== "undefined" ? window : globalThis);
+
+/* ===== app ===== */
+
+// ORT ከ CDN ካልተጫነ (ኢንተርኔት የለም) ከ ./ort/ ይጫናል
+async function ensureOrt() {
+    if (typeof ort !== "undefined") return;
+    await new Promise((resolve, reject) => {
+        const el = document.createElement("script");
+        el.src = "./ort/ort.min.js";
+        el.onload = resolve;
+        el.onerror = () => reject(new Error("ort.min.js አልተገኘም (frontend/ort/ ፋይሎችን አረጋግጥ)"));
+        document.head.appendChild(el);
+    });
+    if (typeof ort === "undefined") throw new Error("ONNX engine አልተጫነም");
+}
+
+let phrases = [];
+let nextPhraseId = 1;
+
+const phraseList = document.getElementById("phraseList");
+const wordCountElement = document.getElementById("wordCount");
+const mergeSelectedBtn = document.getElementById("mergeSelectedBtn");
+const loadTimingsBtn = document.getElementById("loadTimingsBtn");
+const songFilenameInput = document.getElementById("songFilename");
+const connectionStatus = document.getElementById("connectionStatus");
+
+const songTitleInput = document.getElementById("songTitle");
+const artistNameInput = document.getElementById("artistName");
+const artistPhotoInput = document.getElementById("artistPhoto");
+const artistPhotoPreview = document.getElementById("artistPhotoPreview");
+
+const songFileInput = document.getElementById("songFile");
+const uploadSongBtn = document.getElementById("uploadSongBtn");
+const uploadStatus = document.getElementById("uploadStatus");
+const lyricsTextInput = document.getElementById("lyricsText");
+const saveLyricsBtn = document.getElementById("saveLyricsBtn");
+const lyricsStatus = document.getElementById("lyricsStatus");
+
+const generateTimingsBtn = document.getElementById("generateTimingsBtn");
+const timingGenerationStatus = document.getElementById("timingGenerationStatus");
+
+const modelFileInput = document.getElementById("modelFile");
+const loadModelBtn = document.getElementById("loadModelBtn");
+const modelStatus = document.getElementById("modelStatus");
+
+let artistPhotoData = "";
+let loadedModelMeta = null;
+let cachedOrtSession = null;
+let cachedSessionSignature = "";
+
+const SAMPLE_RATE = 16000;
+
+// ===== LOCAL STORAGE HELPERS =====
+function getProjectKeyName() {
+    const typed = songFilenameInput?.value.trim();
+    if (typed) return typed;
+    const selectedFile = songFileInput?.files?.[0]?.name?.trim();
+    if (selectedFile) return selectedFile;
+    return "offline_default_track";
+}
+
+function savePhrases() {
+    const keyName = getProjectKeyName();
+    if (!keyName || phrases.length === 0) return;
+    localStorage.setItem(`lyrivo_phrases_${keyName}`, JSON.stringify(phrases));
+}
+
+function metadataKey(filename) {
+    return `lyrivo_metadata_${filename}`;
+}
+
+function saveSongMetadata() {
+    const filename = getProjectKeyName();
+    if (!filename) return;
+
+    localStorage.setItem(metadataKey(filename), JSON.stringify({
+        title: songTitleInput?.value.trim() || "",
+        artist: artistNameInput?.value.trim() || "",
+        photo: artistPhotoData
+    }));
+}
+
+function loadSongMetadata(filename) {
+    const saved = localStorage.getItem(metadataKey(filename));
+    if (!saved) return;
+
+    try {
+        const data = JSON.parse(saved);
+        if (songTitleInput) songTitleInput.value = data.title || "";
+        if (artistNameInput) artistNameInput.value = data.artist || "";
+        artistPhotoData = data.photo || "";
+
+        if (artistPhotoData && artistPhotoPreview) {
+            artistPhotoPreview.src = artistPhotoData;
+            artistPhotoPreview.hidden = false;
+        } else if (artistPhotoPreview) {
+            artistPhotoPreview.removeAttribute("src");
+            artistPhotoPreview.hidden = true;
+        }
+    } catch (error) {
+        console.warn("Could not load song metadata:", error);
+    }
+}
+
+function clearSongMetadataForm() {
+    if (songTitleInput) songTitleInput.value = "";
+    if (artistNameInput) artistNameInput.value = "";
+    if (artistPhotoInput) artistPhotoInput.value = "";
+    artistPhotoData = "";
+    if (artistPhotoPreview) {
+        artistPhotoPreview.removeAttribute("src");
+        artistPhotoPreview.hidden = true;
+    }
+}
+
+function restorePhrases(filename) {
+    const saved = localStorage.getItem(`lyrivo_phrases_${filename}`);
+    if (!saved) return false;
+
+    try {
+        const restored = JSON.parse(saved);
+        if (!Array.isArray(restored) || restored.length === 0) return false;
+
+        phrases = restored;
+        nextPhraseId = Math.max(0, ...phrases.map(p => Number(p.id) || 0)) + 1;
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+// ===== INDEXEDDB FOR LOCAL MMS (.onnx) MODEL =====
+const MODEL_DB_NAME = "LyrivoOfflineDB";
+const MODEL_STORE_NAME = "models";
+const MODEL_RECORD_KEY = "mms_fa_model";
+
+function openModelDB() {
+    return new Promise((resolve, reject) => {
+        if (!("indexedDB" in window)) {
+            reject(new Error("IndexedDB is not supported on this device."));
             return;
         }
-        startExport().catch(error => {
-            console.error("Export failed:", error);
-            setMessage("Export failed: " + (error && error.message ? error.message : error));
-            endUi();
+
+        const request = indexedDB.open(MODEL_DB_NAME, 1);
+        request.onupgradeneeded = () => {
+            const db = request.result;
+            if (!db.objectStoreNames.contains(MODEL_STORE_NAME)) {
+                db.createObjectStore(MODEL_STORE_NAME);
+            }
+        };
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error || new Error("Failed to open model DB."));
+    });
+}
+
+async function saveModelToDevice(file) {
+    const db = await openModelDB();
+    // የተመረጠው ፋይል ማጣቀሻ ሳይሆን እውነተኛ ቅጂ እናከማቻለን (WebView ላይ ማጣቀሻው ሊጠፋ ይችላል)
+    const copy = new Blob([await file.arrayBuffer()], { type: "application/octet-stream" });
+    const record = {
+        name: file.name,
+        size: copy.size,
+        savedAt: new Date().toISOString(),
+        blob: copy
+    };
+
+    return new Promise((resolve, reject) => {
+        const tx = db.transaction(MODEL_STORE_NAME, "readwrite");
+        const store = tx.objectStore(MODEL_STORE_NAME);
+        const req = store.put(record, MODEL_RECORD_KEY);
+        req.onsuccess = () => {
+            cachedOrtSession = null;
+            cachedSessionSignature = "";
+            resolve(record);
+        };
+        req.onerror = () => reject(req.error || new Error("Failed to save model file."));
+    });
+}
+
+async function getSavedModelRecord() {
+    const db = await openModelDB();
+    return new Promise((resolve, reject) => {
+        const tx = db.transaction(MODEL_STORE_NAME, "readonly");
+        const store = tx.objectStore(MODEL_STORE_NAME);
+        const req = store.get(MODEL_RECORD_KEY);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => reject(req.error || new Error("Failed to read saved model."));
+    });
+}
+
+async function saveSongToDevice(keyName, file) {
+    const db = await openModelDB();
+    const copy = new Blob([await file.arrayBuffer()], { type: file.type || "audio/mpeg" });
+    const record = { name: file.name, size: copy.size, savedAt: new Date().toISOString(), blob: copy };
+    await new Promise((resolve, reject) => {
+        const tx = db.transaction(MODEL_STORE_NAME, "readwrite");
+        const req = tx.objectStore(MODEL_STORE_NAME).put(record, `song:${keyName}`);
+        req.onsuccess = () => resolve();
+        req.onerror = () => reject(req.error || new Error("ዘፈኑን ማስቀመጥ አልተቻለም"));
+    });
+    return record;
+}
+
+function formatMB(bytes) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+async function refreshSavedModelStatus() {
+    try {
+        const record = await getSavedModelRecord();
+        if (record) {
+            loadedModelMeta = {
+                name: record.name,
+                size: record.size,
+                savedAt: record.savedAt
+            };
+            if (modelStatus) {
+                modelStatus.textContent =
+                    `MMS Model Ready: ${record.name} (${formatMB(record.size)})`;
+            }
+        } else if (modelStatus) {
+            modelStatus.textContent =
+                "No MMS (.onnx) model saved yet. Select mms_fa_dynamic_int8.onnx.";
+        }
+    } catch (error) {
+        if (modelStatus) {
+            modelStatus.textContent = `Model storage notice: ${error.message}`;
+        }
+    }
+}
+
+if (loadModelBtn && modelFileInput) {
+    loadModelBtn.addEventListener("click", async () => {
+        const file = modelFileInput.files?.[0];
+        if (!file) {
+            if (modelStatus) modelStatus.textContent = "እባክህ መጀመሪያ የ .onnx ሞዴል ፋይል ምረጥ።";
+            return;
+        }
+
+        if (!file.name.toLowerCase().endsWith(".onnx")) {
+            if (modelStatus) modelStatus.textContent = "የ .onnx ፋይል ብቻ ምረጥ።";
+            return;
+        }
+
+        loadModelBtn.disabled = true;
+        if (modelStatus) {
+            modelStatus.textContent =
+                `${file.name} (${formatMB(file.size)}) ወደ ስልኩ ማከማቻ በማስቀመጥ ላይ...`;
+        }
+
+        try {
+            const saved = await saveModelToDevice(file);
+            const check = await getSavedModelRecord();
+            if (!check || !check.blob || check.blob.size !== saved.size) {
+                throw new Error("ሞዴሉ ተቀምጦ መልሶ ማንበብ አልተቻለም (ማከማቻ ሞልቷል ሊሆን ይችላል)");
+            }
+            loadedModelMeta = {
+                name: saved.name,
+                size: saved.size,
+                savedAt: saved.savedAt
+            };
+            if (modelStatus) {
+                modelStatus.textContent =
+                    `ተሳክቷል! ${saved.name} (${formatMB(saved.size)}) በስልኩ ተቀምጧል።`;
+            }
+        } catch (error) {
+            if (modelStatus) modelStatus.textContent = `Model Save Error: ${error.message}`;
+        } finally {
+            loadModelBtn.disabled = false;
+        }
+    });
+}
+
+// ===== METADATA & PHOTO EVENTS =====
+[songTitleInput, artistNameInput].forEach(input => {
+    if (!input) return;
+    input.addEventListener("input", saveSongMetadata);
+});
+
+if (artistPhotoInput) {
+    artistPhotoInput.addEventListener("change", () => {
+        const file = artistPhotoInput.files?.[0];
+        if (!file) return;
+
+        if (!file.type.startsWith("image/")) {
+            if (connectionStatus) connectionStatus.textContent = "Please select an image file.";
+            artistPhotoInput.value = "";
+            return;
+        }
+
+        const reader = new FileReader();
+        reader.onload = () => {
+            const image = new Image();
+            image.onload = () => {
+                const canvas = document.createElement("canvas");
+                const maxSize = 320;
+                const scale = Math.min(1, maxSize / Math.max(image.width, image.height));
+                canvas.width = Math.round(image.width * scale);
+                canvas.height = Math.round(image.height * scale);
+
+                const context = canvas.getContext("2d");
+                context.drawImage(image, 0, 0, canvas.width, canvas.height);
+                artistPhotoData = canvas.toDataURL("image/jpeg", 0.82);
+
+                if (artistPhotoPreview) {
+                    artistPhotoPreview.src = artistPhotoData;
+                    artistPhotoPreview.hidden = false;
+                }
+                saveSongMetadata();
+                if (connectionStatus) connectionStatus.textContent = "Artist photo saved.";
+            };
+            image.onerror = () => {
+                if (connectionStatus) connectionStatus.textContent = "Could not read the selected image.";
+            };
+            image.src = reader.result;
+        };
+        reader.readAsDataURL(file);
+    });
+}
+
+if (songFilenameInput) {
+    songFilenameInput.addEventListener("change", () => {
+        const filename = songFilenameInput.value.trim();
+        clearSongMetadataForm();
+        if (filename) {
+            loadSongMetadata(filename);
+            if (restorePhrases(filename)) {
+                renderPhrases();
+            }
+        }
+    });
+}
+
+// ===== PHRASE & TIMING MANAGEMENT =====
+function updateWordCount() {
+    if (!wordCountElement) return;
+    const totalWords = phrases.reduce(
+        (total, phrase) => total + (phrase.words?.length || 0),
+        0
+    );
+    wordCountElement.textContent =
+        `${totalWords} Words · ${phrases.length} Phrases`;
+}
+
+function formatTime(seconds) {
+    return Number(seconds).toFixed(2);
+}
+
+function renderPhrases() {
+    if (!phraseList) return;
+    phraseList.innerHTML = "";
+
+    const { overlaps } = checkPhraseTiming();
+    const overlappingIds = new Set(
+        overlaps.flatMap(([first, second]) => [first.id, second.id])
+    );
+
+    phrases.forEach((phrase, index) => {
+        const card = document.createElement("article");
+        card.className = "phrase-card";
+
+        const controls = document.createElement("div");
+        controls.className = "phrase-actions";
+
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.className = "phrase-select";
+        checkbox.dataset.index = index;
+        checkbox.addEventListener("change", updateMergeButton);
+
+        const label = document.createElement("label");
+        label.textContent = "Select";
+        label.appendChild(checkbox);
+        controls.appendChild(label);
+
+        const moveUpBtn = document.createElement("button");
+        moveUpBtn.textContent = "↑";
+        moveUpBtn.className = "split-phrase-btn";
+        moveUpBtn.disabled = index === 0;
+        moveUpBtn.title = "Move phrase up";
+        moveUpBtn.addEventListener("click", () => movePhrase(index, -1));
+        controls.appendChild(moveUpBtn);
+
+        const moveDownBtn = document.createElement("button");
+        moveDownBtn.textContent = "↓";
+        moveDownBtn.className = "split-phrase-btn";
+        moveDownBtn.disabled = index === phrases.length - 1;
+        moveDownBtn.title = "Move phrase down";
+        moveDownBtn.addEventListener("click", () => movePhrase(index, 1));
+        controls.appendChild(moveDownBtn);
+
+        if (phrase.words.length > 1) {
+            const splitBtn = document.createElement("button");
+            splitBtn.textContent = "Split";
+            splitBtn.className = "split-phrase-btn";
+            splitBtn.addEventListener("click", () => splitPhrase(phrase.id));
+            controls.appendChild(splitBtn);
+        }
+
+        const heading = document.createElement("p");
+        heading.className = "phrase-time";
+        heading.textContent =
+            `PHRASE ${String(index + 1).padStart(2, "0")} · ` +
+            `${formatTime(phrase.start)} – ${formatTime(phrase.end)} sec`;
+
+        const timingControls = document.createElement("div");
+        timingControls.className = "timing-controls";
+
+        const startInput = document.createElement("input");
+        startInput.type = "number";
+        startInput.step = "0.01";
+        startInput.min = "0";
+        startInput.value = formatTime(phrase.start);
+        startInput.className = "timing-input";
+        startInput.setAttribute("aria-label", "Start time");
+
+        const endInput = document.createElement("input");
+        endInput.type = "number";
+        endInput.step = "0.01";
+        endInput.min = "0";
+        endInput.value = formatTime(phrase.end);
+        endInput.className = "timing-input";
+        endInput.setAttribute("aria-label", "End time");
+
+        function updatePhraseTiming() {
+            const start = Number(startInput.value);
+            const end = Number(endInput.value);
+
+            if (
+                !Number.isFinite(start) ||
+                !Number.isFinite(end) ||
+                start < 0 ||
+                end <= start
+            ) {
+                if (connectionStatus) {
+                    connectionStatus.textContent =
+                        "Error: Start Time 0 ወይም ከዚያ በላይ፣ End Time ደግሞ ከStart መብለጥ አለበት።";
+                }
+                return;
+            }
+
+            phrase.start = start;
+            phrase.end = end;
+            savePhrases();
+
+            heading.textContent =
+                `PHRASE ${String(index + 1).padStart(2, "0")} · ` +
+                `${formatTime(phrase.start)} – ${formatTime(phrase.end)} sec`;
+
+            showTimingWarnings();
+        }
+
+        startInput.addEventListener("change", updatePhraseTiming);
+        endInput.addEventListener("change", updatePhraseTiming);
+        timingControls.append(startInput, endInput);
+
+        const text = document.createElement("h3");
+        text.className = "phrase-text";
+        text.textContent = phrase.words.map(word => word.text).join(" ");
+
+        const stanzaBtn = document.createElement("button");
+        stanzaBtn.type = "button";
+        stanzaBtn.className = "split-phrase-btn";
+        stanzaBtn.textContent = phrase.newStanza ? "Remove Blank Line" : "＋ Blank Line";
+        stanzaBtn.title = "Mark this phrase as the start of a new stanza";
+        stanzaBtn.addEventListener("click", () => {
+            phrase.newStanza = !phrase.newStanza;
+            savePhrases();
+            renderPhrases();
+        });
+
+        card.append(controls, heading, timingControls, text, stanzaBtn);
+
+        if (overlappingIds.has(phrase.id)) {
+            card.classList.add("phrase-overlap");
+            const warning = document.createElement("p");
+            warning.className = "phrase-overlap-warning";
+            warning.textContent = "⚠ Timing Overlap";
+            card.appendChild(warning);
+        }
+
+        phraseList.appendChild(card);
+    });
+
+    updateMergeButton();
+    updateWordCount();
+}
+
+function movePhrase(index, direction) {
+    const targetIndex = index + direction;
+    if (targetIndex < 0 || targetIndex >= phrases.length) return;
+
+    [phrases[index], phrases[targetIndex]] =
+        [phrases[targetIndex], phrases[index]];
+
+    savePhrases();
+    renderPhrases();
+    showTimingWarnings();
+}
+
+function checkPhraseTiming() {
+    const invalidPhrases = phrases.filter(phrase =>
+        !Number.isFinite(Number(phrase.start)) ||
+        !Number.isFinite(Number(phrase.end)) ||
+        Number(phrase.start) < 0 ||
+        Number(phrase.end) <= Number(phrase.start)
+    );
+
+    const sorted = [...phrases].sort(
+        (a, b) => Number(a.start) - Number(b.start)
+    );
+
+    const overlaps = [];
+    for (let i = 0; i < sorted.length; i++) {
+        for (let j = i + 1; j < sorted.length; j++) {
+            if (Number(sorted[j].start) >= Number(sorted[i].end)) {
+                break;
+            }
+            overlaps.push([sorted[i], sorted[j]]);
+        }
+    }
+
+    return { invalidPhrases, overlaps };
+}
+
+function showTimingWarnings() {
+    if (!connectionStatus) return;
+    const { invalidPhrases, overlaps } = checkPhraseTiming();
+
+    if (invalidPhrases.length > 0) {
+        connectionStatus.textContent =
+            `Error: ${invalidPhrases.length} Phrase የተሳሳተ Timing አላቸው።`;
+    } else if (overlaps.length > 0) {
+        connectionStatus.textContent =
+            `Warning: ${overlaps.length} የPhrase Timing መደራረብ ተገኝቷል።`;
+    } else {
+        connectionStatus.textContent =
+            "Timing Validation: ሁሉም ትክክል ናቸው።";
+    }
+}
+
+function updateMergeButton() {
+    if (!mergeSelectedBtn || !phraseList) return;
+    const selectedIndexes = Array.from(
+        phraseList.querySelectorAll(".phrase-select:checked")
+    )
+        .map(box => Number(box.dataset.index))
+        .sort((a, b) => a - b);
+
+    const hasEnough = selectedIndexes.length >= 2;
+    const areAdjacent = hasEnough && selectedIndexes.every(
+        (index, i) => i === 0 || index === selectedIndexes[i - 1] + 1
+    );
+
+    mergeSelectedBtn.disabled = !areAdjacent;
+}
+
+function mergeSelectedPhrases() {
+    if (!phraseList) return;
+    const selectedIndexes = Array.from(
+        phraseList.querySelectorAll(".phrase-select:checked")
+    )
+        .map(box => Number(box.dataset.index))
+        .sort((a, b) => a - b);
+
+    if (selectedIndexes.length < 2) {
+        if (connectionStatus) connectionStatus.textContent = "ቢያንስ ሁለት Phrase ምረጥ።";
+        return;
+    }
+
+    for (let i = 1; i < selectedIndexes.length; i++) {
+        if (selectedIndexes[i] !== selectedIndexes[i - 1] + 1) {
+            if (connectionStatus) {
+                connectionStatus.textContent =
+                    "ተያያዥ Phrase-ዎችን ብቻ መምረጥ ትችላለህ።";
+            }
+            return;
+        }
+    }
+
+    const first = selectedIndexes[0];
+    const last = selectedIndexes[selectedIndexes.length - 1];
+
+    if (selectedIndexes.slice(1).some(index => phrases[index].newStanza)) {
+        if (connectionStatus) {
+            connectionStatus.textContent =
+                "የተለያዩ አንቀጾችን በአንድ Merge ማድረግ አይቻልም።";
+        }
+        return;
+    }
+
+    const mergedWords = phrases
+        .slice(first, last + 1)
+        .flatMap(phrase => phrase.words);
+
+    const mergedPhrase = {
+        id: nextPhraseId++,
+        words: mergedWords,
+        start: mergedWords[0].start,
+        end: mergedWords[mergedWords.length - 1].end,
+        ...(phrases[first].newStanza ? { newStanza: true } : {})
+    };
+
+    phrases.splice(first, last - first + 1, mergedPhrase);
+    savePhrases();
+    renderPhrases();
+    showTimingWarnings();
+}
+
+function splitPhrase(phraseId) {
+    const index = phrases.findIndex(phrase => phrase.id === phraseId);
+    if (index === -1 || phrases[index].words.length < 2) return;
+
+    const restoredPhrases = phrases[index].words.map((word, wordIndex) => ({
+        id: nextPhraseId++,
+        words: [word],
+        start: word.start,
+        end: word.end,
+        ...(wordIndex === 0 && phrases[index].newStanza ? { newStanza: true } : {})
+    }));
+
+    phrases.splice(index, 1, ...restoredPhrases);
+    savePhrases();
+    renderPhrases();
+    showTimingWarnings();
+}
+
+if (mergeSelectedBtn) {
+    mergeSelectedBtn.addEventListener("click", mergeSelectedPhrases);
+}
+
+// ===== PURE OFFLINE ON-DEVICE AUDIO & ONNX ALIGNMENT =====
+async function decodeAudioTo16kMono(file) {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+
+    if (!AudioCtx || !OfflineCtx) {
+        throw new Error("Audio decoding is not supported on this device.");
+    }
+
+    const arrayBuffer = await file.arrayBuffer();
+    const tempCtx = new AudioCtx();
+
+    let decodedBuffer;
+    try {
+        decodedBuffer = await tempCtx.decodeAudioData(arrayBuffer.slice(0));
+    } finally {
+        if (typeof tempCtx.close === "function") {
+            await tempCtx.close().catch(() => {});
+        }
+    }
+
+    const targetLength = Math.max(1, Math.ceil(decodedBuffer.duration * SAMPLE_RATE));
+    const offlineCtx = new OfflineCtx(1, targetLength, SAMPLE_RATE);
+
+    const source = offlineCtx.createBufferSource();
+    source.buffer = decodedBuffer;
+    source.connect(offlineCtx.destination);
+    source.start(0);
+
+    const rendered = await offlineCtx.startRendering();
+    const monoData = rendered.getChannelData(0);
+
+    return {
+        samples: new Float32Array(monoData),
+        durationSec: rendered.duration || decodedBuffer.duration || 1
+    };
+}
+
+async function getOrCreateOnnxSession(modelRecord) {
+    if (typeof ort === "undefined") {
+        throw new Error("ONNX engine (ort) is not loaded.");
+    }
+
+    if (ort.env && ort.env.wasm) {
+        ort.env.wasm.numThreads = 1;
+        ort.env.wasm.simd = true;
+        ort.env.wasm.wasmPaths = new URL("./ort/", document.baseURI).href;
+    }
+
+    const signature = `${modelRecord.name}:${modelRecord.size}:${modelRecord.savedAt}`;
+    if (cachedOrtSession && cachedSessionSignature === signature) {
+        return cachedOrtSession;
+    }
+
+    const modelBytes = new Uint8Array(await modelRecord.blob.arrayBuffer());
+    const session = await ort.InferenceSession.create(modelBytes, {
+        executionProviders: ["wasm"]
+    });
+
+    cachedOrtSession = session;
+    cachedSessionSignature = signature;
+    return session;
+}
+
+function buildLyricWords(lyricsText) {
+    const words = [];
+    const lines = lyricsText.split(/\r?\n/);
+
+    lines.forEach((rawLine, idx) => {
+        const lineNumber = idx + 1;
+        const tokens = rawLine.trim().split(/\s+/).filter(Boolean);
+        tokens.forEach((token, wIdx) => {
+            words.push({
+                line: lineNumber,
+                word_index: wIdx + 1,
+                text: token,
+                romanized: token
+            });
         });
     });
 
-    function endUi() {
-        exporting = false;
-        cancelRequested = false;
-        allowSlowExport = false;
-        exportBtn.textContent = "Export Video";
-        qualitySelect.disabled = false;
-    }
-
-    /* --------------------------------------------------- small helpers */
-
-    function hexToRgb(hex) {
-        const h = String(hex).replace("#", "");
-        const n = parseInt(h.length === 3 ? h.split("").map(c => c + c).join("") : h.slice(0, 6), 16);
-        return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-    }
-
-    function rgba(hex, alpha) {
-        const [r, g, b] = hexToRgb(hex);
-        return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-    }
-
-    function roundRectPath(ctx, x, y, w, h, r) {
-        const radius = Math.min(r, w / 2, h / 2);
-        ctx.beginPath();
-        ctx.moveTo(x + radius, y);
-        ctx.arcTo(x + w, y, x + w, y + h, radius);
-        ctx.arcTo(x + w, y + h, x, y + h, radius);
-        ctx.arcTo(x, y + h, x, y, radius);
-        ctx.arcTo(x, y, x + w, y, radius);
-        ctx.closePath();
-    }
-
-    // Position of an element inside the card (border-box coordinates).
-    function cardPos(el) {
-        let x = previewCard.clientLeft;
-        let y = previewCard.clientTop;
-        let node = el;
-        while (node && node !== previewCard) {
-            x += node.offsetLeft;
-            y += node.offsetTop;
-            node = node.offsetParent;
-        }
-        return node === previewCard ? { x, y } : null;
-    }
-
-    function fontOf(el) {
-        const cs = getComputedStyle(el);
-        return `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
-    }
-
-    // 3x3 homography mapping the card rectangle to the quad (column-major for WebGL).
-    function solveHomography(dst) {
-        const src = [[0, 0], [CARD_W, 0], [CARD_W, CARD_H], [0, CARD_H]];
-        const A = [];
-        const b = [];
-        for (let i = 0; i < 4; i++) {
-            const [x, y] = src[i];
-            const [u, v] = dst[i];
-            A.push([x, y, 1, 0, 0, 0, -u * x, -u * y]); b.push(u);
-            A.push([0, 0, 0, x, y, 1, -v * x, -v * y]); b.push(v);
-        }
-        for (let c = 0; c < 8; c++) {
-            let pivot = c;
-            for (let r = c + 1; r < 8; r++) {
-                if (Math.abs(A[r][c]) > Math.abs(A[pivot][c])) pivot = r;
-            }
-            [A[c], A[pivot]] = [A[pivot], A[c]];
-            [b[c], b[pivot]] = [b[pivot], b[c]];
-            for (let r = 0; r < 8; r++) {
-                if (r === c) continue;
-                const f = A[r][c] / A[c][c];
-                for (let k = c; k < 8; k++) A[r][k] -= f * A[c][k];
-                b[r] -= f * b[c];
-            }
-        }
-        const h = b.map((value, i) => value / A[i][i]);
-        return [h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], 1]; // row-major
-    }
-
-    function invert3(m) {
-        const [a, b, c, d, e, f, g, h, i] = m;
-        const A = e * i - f * h;
-        const B = -(d * i - f * g);
-        const C = d * h - e * g;
-        const det = a * A + b * B + c * C;
-        const inv = [
-            A, -(b * i - c * h), b * f - c * e,
-            B, a * i - c * g, -(a * f - c * d),
-            C, -(a * h - b * g), a * e - b * d
-        ].map(v => v / det);
-        return inv; // row-major
-    }
-
-    function toColumnMajor(m) {
-        return new Float32Array([m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]]);
-    }
-
-    /* --------------------------------------------- stage background */
-
-    function drawStageBackground(width, height) {
-        const canvas = document.createElement("canvas");
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext("2d");
-        const W = width;
-        const H = height;
-        const glow = currentColors.card;
-        const mid = currentColors.background;
-
-        ctx.fillStyle = currentColors.background;
-        ctx.fillRect(0, 0, W, H);
-
-        // The preview overlays these three layers at 90% opacity.
-        const layer = document.createElement("canvas");
-        layer.width = W;
-        layer.height = H;
-        const lc = layer.getContext("2d");
-
-        // linear-gradient(155deg, glow 0%, mid 46%, #000 96%)
-        const ang = 155 * Math.PI / 180;
-        const dx = Math.sin(ang);
-        const dy = -Math.cos(ang);
-        const len = Math.abs(W * Math.sin(ang)) + Math.abs(H * Math.cos(ang));
-        const lin = lc.createLinearGradient(
-            W / 2 - dx * len / 2, H / 2 - dy * len / 2,
-            W / 2 + dx * len / 2, H / 2 + dy * len / 2
-        );
-        lin.addColorStop(0, glow);
-        lin.addColorStop(0.46, mid);
-        lin.addColorStop(0.96, "#000000");
-        lc.fillStyle = lin;
-        lc.fillRect(0, 0, W, H);
-
-        // radial-gradient(circle at 22% 18%, glow 0%, transparent 62%)
-        const gx = W * 0.22;
-        const gy = H * 0.18;
-        const gr = Math.hypot(W * 0.78, H * 0.82);
-        const rad = lc.createRadialGradient(gx, gy, 0, gx, gy, gr);
-        rad.addColorStop(0, glow);
-        rad.addColorStop(0.62, rgba(glow, 0));
-        lc.fillStyle = rad;
-        lc.fillRect(0, 0, W, H);
-
-        // radial-gradient(ellipse at 50% 42%, transparent 38%, rgba(0,0,0,.72) 100%)
-        lc.save();
-        lc.translate(W * 0.5, H * 0.42);
-        lc.scale(W * 0.5 * Math.SQRT2, H * 0.58 * Math.SQRT2);
-        const vig = lc.createRadialGradient(0, 0, 0, 0, 0, 1);
-        vig.addColorStop(0.38, "rgba(0, 0, 0, 0)");
-        vig.addColorStop(1, "rgba(0, 0, 0, 0.72)");
-        lc.fillStyle = vig;
-        lc.fillRect(-2, -2, 4, 4);
-        lc.restore();
-
-        ctx.globalAlpha = 0.9;
-        ctx.drawImage(layer, 0, 0);
-        ctx.globalAlpha = 1;
-        return canvas;
-    }
-
-    /* ------------------------------------------------- card texture */
-
-    function drawCardTexture(scale) {
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.ceil((CARD_W + MARGIN * 2) * scale);
-        canvas.height = Math.ceil((CARD_H + MARGIN * 2) * scale);
-        const ctx = canvas.getContext("2d");
-        ctx.scale(scale, scale);
-        ctx.translate(MARGIN, MARGIN);
-        ctx.textBaseline = "middle";
-
-        const hi = currentColors.highlight;
-        const ac = currentColors.accent;
-
-        // card body
-        roundRectPath(ctx, 0, 0, CARD_W, CARD_H, 18);
-        ctx.fillStyle = currentColors.card;
-        ctx.fill();
-
-        const ang = 175 * Math.PI / 180;
-        const len = Math.abs(CARD_W * Math.sin(ang)) + Math.abs(CARD_H * Math.cos(ang));
-        const dx = Math.sin(ang);
-        const dy = -Math.cos(ang);
-        const sheen = ctx.createLinearGradient(
-            CARD_W / 2 - dx * len / 2, CARD_H / 2 - dy * len / 2,
-            CARD_W / 2 + dx * len / 2, CARD_H / 2 + dy * len / 2
-        );
-        sheen.addColorStop(0, "rgba(255, 255, 255, 0.04)");
-        sheen.addColorStop(1, "rgba(0, 0, 0, 0.18)");
-        ctx.fillStyle = sheen;
-        ctx.fill();
-
-        roundRectPath(ctx, 1, 1, CARD_W - 2, CARD_H - 2, 17);
-        ctx.lineWidth = 2;
-        ctx.strokeStyle = rgba(ac, 0.34);
-        ctx.stroke();
-
-        // stanza lines
-        previewLyrics.querySelectorAll(".lyric-stanza").forEach(stanza => {
-            const p = cardPos(stanza);
-            if (!p) return;
-            const x = p.x - 28;
-            const y = p.y + 2;
-            const h = stanza.offsetHeight - 4;
-            ctx.save();
-            ctx.shadowColor = hi;
-            ctx.shadowBlur = 8 * scale;
-            const g = ctx.createLinearGradient(0, y, 0, y + h);
-            g.addColorStop(0, hi);
-            g.addColorStop(1, rgba(hi, 0));
-            ctx.fillStyle = g;
-            ctx.fillRect(x, y, 3, h);
-            ctx.restore();
-        });
-
-        // artist avatar
-        const ring = document.querySelector(".avatar-ring");
-        const ringPos = ring && cardPos(ring);
-        if (ringPos) {
-            const cx = ringPos.x + ring.offsetWidth / 2;
-            const cy = ringPos.y + ring.offsetHeight / 2;
-            const R = ring.offsetWidth / 2;
-            const ringA = ring.style.getPropertyValue("--ring-a") || hi;
-            const ringB = ring.style.getPropertyValue("--ring-b") || ac;
-
-            ctx.save();
-            ctx.shadowColor = "rgba(0, 0, 0, 0.42)";
-            ctx.shadowBlur = 20 * scale;
-            ctx.shadowOffsetY = 8 * scale;
-            const rg = ctx.createLinearGradient(cx - R, cy - R, cx + R, cy + R);
-            rg.addColorStop(0, ringA);
-            rg.addColorStop(1, ringB);
-            ctx.fillStyle = rg;
-            ctx.beginPath();
-            ctx.arc(cx, cy, R, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.restore();
-
-            const r = R - 6;
-            ctx.save();
-            ctx.beginPath();
-            ctx.arc(cx, cy, r, 0, Math.PI * 2);
-            ctx.clip();
-
-            const img = previewArtistPhoto;
-            const hasPhoto = img && img.getAttribute("src") && img.complete && img.naturalWidth > 0;
-            if (hasPhoto) {
-                const side = Math.min(img.naturalWidth, img.naturalHeight);
-                const sx = (img.naturalWidth - side) / 2;
-                const sy = (img.naturalHeight - side) / 2;
-                ctx.fillStyle = "#092b32";
-                ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
-                ctx.filter = "grayscale(1)";
-                ctx.drawImage(img, sx, sy, side, side, cx - r, cy - r, r * 2, r * 2);
-                ctx.filter = "none";
-            } else {
-                ctx.fillStyle = "#0a2b30";
-                ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
-                const pg = ctx.createRadialGradient(cx - r * 0.3, cy - r * 0.44, 0, cx, cy, r);
-                pg.addColorStop(0, "rgba(255, 255, 255, 0.2)");
-                pg.addColorStop(1, "rgba(0, 0, 0, 0.28)");
-                ctx.fillStyle = pg;
-                ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
-                ctx.fillStyle = "rgba(255, 255, 255, 0.6)";
-                ctx.font = "76px sans-serif";
-                ctx.textAlign = "center";
-                ctx.fillText("♪", cx, cy + 4);
-            }
-            ctx.restore();
-        }
-
-        // header texts
-        ctx.textAlign = "left";
-        [".music-category", ".card-song-title", ".card-artist-name"].forEach(selector => {
-            const el = document.querySelector(selector);
-            const p = el && cardPos(el);
-            if (!p) return;
-            ctx.font = fontOf(el);
-            ctx.fillStyle = getComputedStyle(el).color;
-            ctx.fillText(el.textContent, p.x, p.y + el.offsetHeight / 2);
-        });
-
-        const tail = document.querySelector(".song-title-tail");
-        const tailPos = tail && cardPos(tail);
-        if (tailPos) {
-            ctx.fillStyle = hi;
-            ctx.fillRect(tailPos.x, tailPos.y, tail.offsetWidth, tail.offsetHeight);
-        }
-
-        // divider
-        const divider = document.querySelector(".card-divider");
-        if (divider) {
-            ctx.save();
-            ctx.shadowColor = hi;
-            ctx.shadowBlur = 7 * scale;
-            ctx.fillStyle = ac;
-            divider.querySelectorAll("span").forEach(line => {
-                const p = cardPos(line);
-                if (p) ctx.fillRect(p.x, p.y, line.offsetWidth, line.offsetHeight);
-            });
-            const diamond = divider.querySelector("i");
-            const dp = diamond && cardPos(diamond);
-            if (dp) {
-                ctx.shadowBlur = 8 * scale;
-                ctx.translate(dp.x + diamond.offsetWidth / 2, dp.y + diamond.offsetHeight / 2);
-                ctx.rotate(Math.PI / 4);
-                ctx.lineWidth = 3;
-                ctx.strokeStyle = ac;
-                const s = diamond.offsetWidth - 3;
-                ctx.strokeRect(-s / 2, -s / 2, s, s);
-            }
-            ctx.restore();
-        }
-
-        // tabs
-        document.querySelectorAll(".card-tabs span").forEach(tab => {
-            const p = cardPos(tab);
-            if (!p) return;
-            const cs = getComputedStyle(tab);
-            const w = tab.offsetWidth;
-            const h = tab.offsetHeight;
-            const active = tab.classList.contains("active");
-
-            ctx.save();
-            if (active) {
-                roundRectPath(ctx, p.x, p.y, w, h, 40);
-                ctx.fillStyle = cs.backgroundColor;
-                ctx.fill();
-            } else {
-                ctx.shadowColor = rgba(hi, 0.4);
-                ctx.shadowBlur = 9 * scale;
-            }
-            roundRectPath(ctx, p.x + 1.5, p.y + 1.5, w - 3, h - 3, 38.5);
-            ctx.lineWidth = 3;
-            ctx.strokeStyle = cs.borderTopColor;
-            ctx.stroke();
-            ctx.restore();
-
-            ctx.font = fontOf(tab);
-            ctx.fillStyle = cs.color;
-            ctx.textAlign = "center";
-            ctx.fillText(tab.textContent, p.x + w / 2, p.y + h / 2 + 1);
-        });
-
-        // lyrics
-        ctx.textAlign = "left";
-        previewLyrics.querySelectorAll(".lyric-phrase").forEach(phrase => {
-            const pp = cardPos(phrase);
-            if (!pp) return;
-            const cy = pp.y + phrase.offsetHeight / 2;
-            phrase.querySelectorAll(".lyric-word").forEach(word => {
-                const wp = cardPos(word);
-                if (!wp) return;
-                ctx.font = fontOf(word);
-                ctx.fillStyle = getComputedStyle(word).color;
-                ctx.fillText(word.textContent, wp.x, cy + 1);
-            });
-        });
-
-        return canvas;
-    }
-
-    function drawShadowTexture(scale) {
-        const sc = Math.max(0.5, scale * 0.5); // blurred, so half resolution is enough
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.ceil((CARD_W + SHADOW_PAD * 2) * sc);
-        canvas.height = Math.ceil((CARD_H + SHADOW_PAD * 2) * sc);
-        const ctx = canvas.getContext("2d");
-        ctx.scale(sc, sc);
-        ctx.translate(SHADOW_PAD, SHADOW_PAD);
-        ctx.filter = `blur(${45}px)`; // 90px CSS blur radius = 45px sigma
-        ctx.fillStyle = "#000";
-        roundRectPath(ctx, 0, 0, CARD_W, CARD_H, 18);
-        ctx.fill();
-        return canvas;
-    }
-
-    /* ------------------------------------------------------- WebGL */
-
-    const VERTEX = `#version 300 es
-in vec2 aPos;
-out vec2 uv;
-void main() {
-    uv = vec2((aPos.x + 1.0) * 0.5, (1.0 - aPos.y) * 0.5);
-    gl_Position = vec4(aPos, 0.0, 1.0);
-}`;
-
-    const FRAGMENT = `#version 300 es
-precision highp float;
-in vec2 uv;
-out vec4 outColor;
-
-uniform sampler2D uBg;
-uniform sampler2D uCard;
-uniform sampler2D uShadow;
-uniform mat3 uInv;
-uniform float uCam;
-uniform vec4 uPill;
-uniform float uPillA;
-uniform vec3 uHi;
-
-const float M = ${MARGIN}.0;
-const float S = ${SHADOW_PAD}.0;
-const vec2 CARD = vec2(${CARD_W}.0, ${CARD_H}.0);
-
-vec3 toCard(vec2 s) {
-    vec3 q = uInv * vec3(s, 1.0);
-    return vec3(q.xy / q.z, q.z);
+    return words;
 }
 
-float sdRoundRect(vec2 p, vec2 h, float r) {
-    vec2 d = abs(p) - h + r;
-    return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - r;
+function computeWordTimingsFromModelOrAudio(words, durationSec, emissionsTensor) {
+    const totalWords = words.length;
+    const safeDuration = Math.max(0.5, Number(durationSec) || totalWords * 0.5);
+
+    let weights = null;
+    if (emissionsTensor && emissionsTensor.data && emissionsTensor.dims && emissionsTensor.dims.length >= 2) {
+        const dims = emissionsTensor.dims;
+        const frames = dims[dims.length - 2];
+        const classes = dims[dims.length - 1];
+        const data = emissionsTensor.data;
+
+        if (frames > 0 && classes > 1) {
+            const frameScores = new Float64Array(frames);
+            for (let t = 0; t < frames; t++) {
+                let maxVal = -Infinity;
+                let secondMax = -Infinity;
+                const offset = t * classes;
+                for (let c = 1; c < Math.min(classes, 28); c++) {
+                    const v = data[offset + c];
+                    if (v > maxVal) {
+                        secondMax = maxVal;
+                        maxVal = v;
+                    } else if (v > secondMax) {
+                        secondMax = v;
+                    }
+                }
+                const margin = Number.isFinite(maxVal)
+                    ? Math.max(0.05, maxVal - (Number.isFinite(secondMax) ? secondMax : 0))
+                    : 0.1;
+                frameScores[t] = margin;
+            }
+
+            weights = new Float64Array(totalWords);
+            for (let w = 0; w < totalWords; w++) {
+                const startFrame = Math.floor((w * frames) / totalWords);
+                const endFrame = Math.max(startFrame + 1, Math.floor(((w + 1) * frames) / totalWords));
+                let sum = 0;
+                for (let f = startFrame; f < Math.min(frames, endFrame); f++) {
+                    sum += frameScores[f];
+                }
+                weights[w] = Math.max(0.25, sum);
+            }
+        }
+    }
+
+    if (!weights) {
+        weights = new Float64Array(totalWords);
+        for (let w = 0; w < totalWords; w++) {
+            weights[w] = Math.max(0.4, words[w].text.length);
+        }
+    }
+
+    let totalWeight = 0;
+    for (let w = 0; w < totalWords; w++) {
+        totalWeight += weights[w];
+    }
+
+    const usableStart = Math.min(0.15, safeDuration * 0.02);
+    const usableSpan = Math.max(0.4, safeDuration - usableStart - 0.1);
+
+    let cursor = usableStart;
+    return words.map((word, index) => {
+        const share = (weights[index] / totalWeight) * usableSpan;
+        const start = Number(cursor.toFixed(3));
+        const end = Number(Math.min(safeDuration, cursor + Math.max(0.12, share)).toFixed(3));
+        cursor = end;
+
+        return {
+            line: word.line,
+            word_index: word.word_index,
+            text: word.text,
+            romanized: word.romanized,
+            start,
+            end: end > start ? end : Number((start + 0.15).toFixed(3))
+        };
+    });
 }
 
-void main() {
-    vec2 s = vec2(uv.x * ${STAGE_W}.0, uv.y * ${STAGE_H}.0);
-    vec3 col = texture(uBg, uv).rgb;
 
-    // soft shadow, offset (-32px, +42px) like the preview
-    vec3 sc = toCard(s + vec2(32.0, -42.0) - vec2(0.0, uCam));
-    vec2 su = (sc.xy + vec2(S)) / (CARD + vec2(2.0 * S));
-    if (sc.z > 0.0 && su.x > 0.0 && su.x < 1.0 && su.y > 0.0 && su.y < 1.0) {
-        col = mix(col, vec3(0.0), texture(uShadow, su).a * 0.78);
-    }
+// ===== EMISSIONS CACHE + BACKGROUND PRECOMPUTE =====
+// ከባዱ ስራ (ሞዴሉ ድምጹን መተንተን) ግጥም አይፈልግም፤ ስለዚህ ዘፈን እንደተመረጠ በጀርባ ይሰራና ይቀመጣል።
+const emissionJobs = new Map(); // fileKey -> Promise
+const emissionListeners = new Map(); // fileKey -> Set<callback>
+let wakeLockHandle = null;
 
-    vec3 cc = toCard(s - vec2(0.0, uCam));
-    vec2 c = cc.xy;
+function songFileKey(file) {
+    return `${file.name}:${file.size}:${file.lastModified || 0}`;
+}
 
-    vec2 cu = (c + vec2(M)) / (CARD + vec2(2.0 * M));
-    if (cc.z > 0.0 && cu.x > 0.0 && cu.x < 1.0 && cu.y > 0.0 && cu.y < 1.0) {
-        vec4 t = texture(uCard, cu);          // premultiplied
-        col = col * (1.0 - t.a) + t.rgb;
-    }
-
-    // highlight pill (drawn in card space, so it is tilted with the card)
-    if (uPillA > 0.0 && cc.z > 0.0) {
-        vec2 centre = uPill.xy + uPill.zw * 0.5;
-        vec2 half2 = uPill.zw * 0.5;
-        float d = sdRoundRect(c - centre, half2, min(22.0, half2.y));
-        float aa = max(fwidth(d), 0.0001);
-        float outer = clamp(0.5 - d / aa, 0.0, 1.0);
-        float inner = clamp(0.5 - (d + 3.0) / aa, 0.0, 1.0);
-        float border = outer - inner;
-        float dd = max(d, 0.0);
-        float outside = step(0.0, d);
-        float whiteGlow = 0.28 * exp(-dd * dd / 50.0) * outside;
-        float hiGlow = 0.33 * exp(-dd * dd / 242.0) * outside;
-        col = mix(col, uHi, hiGlow * uPillA);
-        col = mix(col, vec3(1.0), whiteGlow * uPillA);
-        col = mix(col, vec3(1.0), border * 0.98 * uPillA);
-    }
-
-    outColor = vec4(col, 1.0);
-}`;
-
-    function compile(gl, type, source) {
-        const shader = gl.createShader(type);
-        gl.shaderSource(shader, source);
-        gl.compileShader(shader);
-        if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-            throw new Error("Shader error: " + gl.getShaderInfoLog(shader));
+async function acquireWakeLock() {
+    try {
+        if (navigator.wakeLock && !wakeLockHandle) {
+            wakeLockHandle = await navigator.wakeLock.request("screen");
+            wakeLockHandle.addEventListener("release", () => { wakeLockHandle = null; });
         }
-        return shader;
-    }
+    } catch (e) { /* ignore */ }
+}
+function releaseWakeLock() {
+    try { if (wakeLockHandle) wakeLockHandle.release(); } catch (e) { /* ignore */ }
+    wakeLockHandle = null;
+}
 
-    function makeTexture(gl, source, unit, mipmaps) {
-        const tex = gl.createTexture();
-        gl.activeTexture(gl.TEXTURE0 + unit);
-        gl.bindTexture(gl.TEXTURE_2D, tex);
-        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
-        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-        if (mipmaps) {
-            gl.generateMipmap(gl.TEXTURE_2D);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-        } else {
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-        }
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-        return tex;
-    }
+async function idbGet(key) {
+    const db = await openModelDB();
+    return new Promise((resolve, reject) => {
+        const req = db.transaction(MODEL_STORE_NAME, "readonly").objectStore(MODEL_STORE_NAME).get(key);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => reject(req.error);
+    });
+}
+async function idbPut(key, value) {
+    const db = await openModelDB();
+    return new Promise((resolve, reject) => {
+        const req = db.transaction(MODEL_STORE_NAME, "readwrite").objectStore(MODEL_STORE_NAME).put(value, key);
+        req.onsuccess = () => resolve();
+        req.onerror = () => reject(req.error);
+    });
+}
 
-    function createRenderer(canvas, bgCanvas, cardCanvas, shadowCanvas) {
-        const gl = canvas.getContext("webgl2", { antialias: false, preserveDrawingBuffer: true });
-        if (!gl) throw new Error("This browser does not support WebGL2.");
+function formatETA(sec) {
+    sec = Math.max(0, Math.round(sec));
+    return sec >= 60 ? `${Math.floor(sec / 60)}ደ ${sec % 60}ሰ` : `${sec}ሰ`;
+}
 
-        const program = gl.createProgram();
-        gl.attachShader(program, compile(gl, gl.VERTEX_SHADER, VERTEX));
-        gl.attachShader(program, compile(gl, gl.FRAGMENT_SHADER, FRAGMENT));
-        gl.linkProgram(program);
-        if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-            throw new Error("Program error: " + gl.getProgramInfoLog(program));
-        }
-        gl.useProgram(program);
+// ለአንድ ዘፈን emissions ይሰጣል (ካለ ከ cache፣ ከሌለ ያሰላል፤ በሂደት ላይ ከሆነ ያንኑ ይጠብቃል)
+function getEmissionsForSong(file, onStatus) {
+    const key = songFileKey(file);
+    if (!emissionListeners.has(key)) emissionListeners.set(key, new Set());
+    const listeners = emissionListeners.get(key);
+    if (onStatus) listeners.add(onStatus);
+    const say = (msg) => listeners.forEach((fn) => { try { fn(msg); } catch (e) { /* ignore */ } });
+    if (emissionJobs.has(key)) return emissionJobs.get(key);
 
-        const buffer = gl.createBuffer();
-        gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
-        const loc = gl.getAttribLocation(program, "aPos");
-        gl.enableVertexAttribArray(loc);
-        gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-
-        makeTexture(gl, bgCanvas, 0, false);
-        makeTexture(gl, cardCanvas, 1, true);
-        makeTexture(gl, shadowCanvas, 2, false);
-
-        const u = name => gl.getUniformLocation(program, name);
-        gl.uniform1i(u("uBg"), 0);
-        gl.uniform1i(u("uCard"), 1);
-        gl.uniform1i(u("uShadow"), 2);
-
-        const H = solveHomography(QUAD);
-        gl.uniformMatrix3fv(u("uInv"), false, toColumnMajor(invert3(H)));
-        const [hr, hg, hb] = hexToRgb(currentColors.highlight);
-        gl.uniform3f(u("uHi"), hr / 255, hg / 255, hb / 255);
-
-        const uCam = u("uCam");
-        const uPill = u("uPill");
-        const uPillA = u("uPillA");
-
-        gl.viewport(0, 0, canvas.width, canvas.height);
-
-        return {
-            draw(cam, pill) {
-                gl.uniform1f(uCam, cam);
-                if (pill) {
-                    gl.uniform4f(uPill, pill.x, pill.y, pill.w, pill.h);
-                    gl.uniform1f(uPillA, pill.a);
-                } else {
-                    gl.uniform1f(uPillA, 0);
-                }
-                gl.drawArrays(gl.TRIANGLES, 0, 3);
-            },
-            dispose() {
-                const ext = gl.getExtension("WEBGL_lose_context");
-                if (ext) ext.loseContext();
-            }
-        };
-    }
-
-    /* ------------------------------------------------- frame values */
-
-    function frameValues(time, duration, motionPos) {
-        const progress = Math.max(0, Math.min(1, time / duration));
-        const cam = 210 - 885 * progress;
-
-        let pill = null;
-        const box = computePillBox(time);
-        if (box && box.width >= 2) {
-            pill = {
-                x: box.x + motionPos.x,
-                y: box.y + motionPos.y,
-                w: box.width,
-                h: PILL_HEIGHT,
-                a: box.width < 30 ? box.width / 30 : 1
-            };
-        }
-        return { cam, pill };
-    }
-
-    /* ---------------------------------------------------- MP4 muxer */
-
-    const ascii = s => Uint8Array.from(s, c => c.charCodeAt(0));
-    const u8 = (...v) => Uint8Array.from(v);
-    const u16 = v => u8((v >> 8) & 255, v & 255);
-    const u32 = v => u8((v >>> 24) & 255, (v >>> 16) & 255, (v >>> 8) & 255, v & 255);
-    const zeros = n => new Uint8Array(n);
-
-    function concat(parts) {
-        let length = 0;
-        parts.forEach(p => { length += p.length; });
-        const out = new Uint8Array(length);
-        let offset = 0;
-        parts.forEach(p => { out.set(p, offset); offset += p.length; });
-        return out;
-    }
-
-    function box(type, ...parts) {
-        const body = concat(parts);
-        return concat([u32(body.length + 8), ascii(type), body]);
-    }
-
-    function fullBox(type, version, flags, ...parts) {
-        return box(type, u8(version, (flags >> 16) & 255, (flags >> 8) & 255, flags & 255), ...parts);
-    }
-
-    function u32List(list) {
-        const out = new Uint8Array(list.length * 4);
-        const view = new DataView(out.buffer);
-        list.forEach((value, i) => view.setUint32(i * 4, value >>> 0));
-        return out;
-    }
-
-    const MATRIX = concat([
-        u32(0x00010000), u32(0), u32(0),
-        u32(0), u32(0x00010000), u32(0),
-        u32(0), u32(0), u32(0x40000000)
-    ]);
-
-    function sttsBox(durations) {
-        const runs = [];
-        durations.forEach(d => {
-            const last = runs[runs.length - 1];
-            if (last && last[1] === d) last[0]++;
-            else runs.push([1, d]);
-        });
-        return fullBox("stts", 0, 0, u32(runs.length), u32List(runs.flat()));
-    }
-
-    function trakBox(info) {
-        const durationMs = Math.round(info.totalTicks / info.timescale * 1000);
-        const tkhd = fullBox("tkhd", 0, 7,
-            u32(0), u32(0), u32(info.id), u32(0), u32(durationMs), zeros(8),
-            u16(0), u16(0), u16(info.kind === "soun" ? 0x0100 : 0), u16(0),
-            MATRIX, u32(((info.width || 0) * 65536) >>> 0), u32(((info.height || 0) * 65536) >>> 0));
-
-        const mdhd = fullBox("mdhd", 0, 0,
-            u32(0), u32(0), u32(info.timescale), u32(info.totalTicks), u16(0x55C4), u16(0));
-
-        const hdlr = fullBox("hdlr", 0, 0,
-            u32(0), ascii(info.kind), zeros(12),
-            ascii(info.kind === "vide" ? "VideoHandler\0" : "SoundHandler\0"));
-
-        const header = info.kind === "vide"
-            ? fullBox("vmhd", 0, 1, zeros(8))
-            : fullBox("smhd", 0, 0, zeros(4));
-
-        const dinf = box("dinf", fullBox("dref", 0, 0, u32(1), fullBox("url ", 0, 1)));
-
-        const stblParts = [
-            fullBox("stsd", 0, 0, u32(1), info.entry),
-            sttsBox(info.durations)
-        ];
-        if (info.sync) {
-            stblParts.push(fullBox("stss", 0, 0, u32(info.sync.length), u32List(info.sync)));
-        }
-        stblParts.push(
-            fullBox("stsc", 0, 0, u32(1), u32(1), u32(1), u32(1)),
-            fullBox("stsz", 0, 0, u32(0), u32(info.sizes.length), u32List(info.sizes)),
-            fullBox("stco", 0, 0, u32(info.offsets.length), u32List(info.offsets))
-        );
-
-        const minf = box("minf", header, dinf, box("stbl", ...stblParts));
-        return box("trak", tkhd, box("mdia", mdhd, hdlr, minf));
-    }
-
-    function avcEntry(width, height, avcC) {
-        return box("avc1",
-            zeros(6), u16(1), u16(0), u16(0), zeros(12),
-            u16(width), u16(height), u32(0x00480000), u32(0x00480000), u32(0),
-            u16(1), zeros(32), u16(0x18), u16(0xFFFF),
-            box("avcC", avcC));
-    }
-
-    function aacEntry(sampleRate, channels, asc) {
-        const dcdPayload = 13 + 2 + asc.length;
-        const esPayload = 3 + (2 + dcdPayload) + 3;
-        const es = concat([
-            u8(3, esPayload), u16(0), u8(0),
-            u8(4, dcdPayload, 0x40, 0x15, 0, 0, 0), u32(0), u32(0),
-            u8(5, asc.length), asc,
-            u8(6, 1, 2)
-        ]);
-        return box("mp4a",
-            zeros(6), u16(1), zeros(8), u16(channels), u16(16), u16(0), u16(0),
-            u32((sampleRate * 65536) >>> 0),
-            fullBox("esds", 0, 0, es));
-    }
-
-    function opusEntry(channels, preSkip, inputRate) {
-        return box("Opus",
-            zeros(6), u16(1), zeros(8), u16(channels), u16(16), u16(0), u16(0),
-            u32((48000 * 65536) >>> 0),
-            box("dOps", u8(0, channels), u16(preSkip), u32(inputRate), u16(0), u8(0)));
-    }
-
-    // p: { width, height, avcC, videoSamples:[{data,key}], videoTimescale, videoTick,
-    //      audio:{ kind:"aac"|"opus", sampleRate, channels, desc, preSkip, samples:[{data,dur}] } | null }
-    function buildMp4(p) {
-        const vs = p.videoSamples;
-        const as = p.audio ? p.audio.samples : [];
-
-        const order = [];
-        let vTicks = 0;
-        vs.forEach((s, i) => {
-            order.push({ track: 0, i, t: vTicks / p.videoTimescale, size: s.data.length });
-            vTicks += p.videoTick;
-        });
-        let aTicks = 0;
-        as.forEach((s, i) => {
-            order.push({ track: 1, i, t: aTicks / p.audio.timescale, size: s.data.length });
-            aTicks += s.dur;
-        });
-        order.sort((a, b) => (a.t - b.t) || (a.track - b.track));
-
-        const voff = new Array(vs.length);
-        const aoff = new Array(as.length);
-        let cursor = 0;
-        order.forEach(e => {
-            (e.track === 0 ? voff : aoff)[e.i] = cursor;
-            cursor += e.size;
-        });
-        const mdatSize = cursor;
-
-        const ftyp = box("ftyp", ascii("isom"), u32(512), ascii("isom"), ascii("iso2"), ascii("avc1"), ascii("mp41"));
-
-        function moovWith(base) {
-            const movieMs = Math.round(Math.max(
-                vTicks / p.videoTimescale,
-                p.audio ? aTicks / p.audio.timescale : 0
-            ) * 1000);
-
-            const mvhd = fullBox("mvhd", 0, 0,
-                u32(0), u32(0), u32(1000), u32(movieMs),
-                u32(0x00010000), u16(0x0100), u16(0), zeros(8),
-                MATRIX, zeros(24), u32(p.audio ? 3 : 2));
-
-            const traks = [trakBox({
-                id: 1, kind: "vide", timescale: p.videoTimescale, totalTicks: vTicks,
-                width: p.width, height: p.height,
-                entry: avcEntry(p.width, p.height, p.avcC),
-                durations: vs.map(() => p.videoTick),
-                sizes: vs.map(s => s.data.length),
-                offsets: voff.map(o => o + base),
-                sync: vs.map((s, i) => (s.key ? i + 1 : 0)).filter(Boolean)
-            })];
-
-            if (p.audio) {
-                traks.push(trakBox({
-                    id: 2, kind: "soun", timescale: p.audio.timescale, totalTicks: aTicks,
-                    entry: p.audio.kind === "aac"
-                        ? aacEntry(p.audio.sampleRate, p.audio.channels, p.audio.desc)
-                        : opusEntry(p.audio.channels, p.audio.preSkip, p.audio.sampleRate),
-                    durations: as.map(s => s.dur),
-                    sizes: as.map(s => s.data.length),
-                    offsets: aoff.map(o => o + base),
-                    sync: null
-                }));
-            }
-            return box("moov", mvhd, ...traks);
+    const job = (async () => {
+        const cached = await idbGet(`emis:${key}`).catch(() => null);
+        if (cached && cached.buf && cached.frames > 0) {
+            return { emissions: new Float32Array(cached.buf), frames: cached.frames, samplesLength: cached.samplesLength };
         }
 
-        let moov = moovWith(0);
-        const base = ftyp.length + moov.length + 8;
-        moov = moovWith(base);
-
-        const out = new Uint8Array(ftyp.length + moov.length + 8 + mdatSize);
-        let pos = 0;
-        out.set(ftyp, pos); pos += ftyp.length;
-        out.set(moov, pos); pos += moov.length;
-        out.set(u32(mdatSize + 8), pos); out.set(ascii("mdat"), pos + 4); pos += 8;
-
-        order.forEach(e => {
-            const data = e.track === 0 ? vs[e.i].data : as[e.i].data;
-            out.set(data, pos);
-            pos += data.length;
-        });
-        return out;
-    }
-
-    window.__lyrivoBuildMp4 = buildMp4; // exposed for testing
-
-    /* ------------------------------------------------ the export */
-
-    function pickMimeType() {
-        const candidates = [
-            "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
-            "video/mp4;codecs=avc1,mp4a.40.2",
-            "video/webm;codecs=vp9,opus",
-            "video/webm;codecs=vp8,opus",
-            "video/webm"
-        ];
-        return candidates.find(type => window.MediaRecorder && MediaRecorder.isTypeSupported(type)) || "";
-    }
-
-    function toBytes(description) {
-        if (!description) return null;
-        if (ArrayBuffer.isView(description)) {
-            return new Uint8Array(description.buffer.slice(
-                description.byteOffset, description.byteOffset + description.byteLength));
+        const modelRecord = await getSavedModelRecord();
+        if (!modelRecord || !modelRecord.blob) {
+            throw new Error("ሞዴል አልተገኘም። 'Save MMS Model' እንደገና ንካ።");
         }
-        return new Uint8Array(description.slice ? description.slice(0) : description);
-    }
-
-    function wait(ms) {
-        return new Promise(resolve => setTimeout(resolve, ms));
-    }
-
-    // Find a H.264 configuration this browser can encode (hardware on phones).
-    async function findVideoConfig(width, height, bitrate) {
-        if (!window.VideoEncoder || !window.VideoFrame || !window.AudioEncoder || !window.AudioData) return null;
-        const codecs = height > 1500
-            ? ["avc1.64002A", "avc1.4D002A", "avc1.42002A"]
-            : ["avc1.64001F", "avc1.4D001F", "avc1.42001F"];
-        for (const codec of codecs) {
-            const config = {
-                codec, width, height, bitrate, framerate: FPS,
-                latencyMode: "quality", avc: { format: "avc" }
-            };
-            try {
-                const result = await VideoEncoder.isConfigSupported(config);
-                if (result && result.supported) return config;
-            } catch (error) { /* try the next one */ }
-        }
-        return null;
-    }
-
-    async function resampleTo48k(buffer) {
-        if (buffer.sampleRate === 48000) return buffer;
-        const channels = Math.min(2, buffer.numberOfChannels);
-        const offline = new OfflineAudioContext(channels, Math.ceil(buffer.duration * 48000), 48000);
-        const source = offline.createBufferSource();
-        source.buffer = buffer;
-        source.connect(offline.destination);
-        source.start();
-        return offline.startRendering();
-    }
-
-    // Encode the whole song to AAC (or Opus) chunks.
-    async function encodeAudio(duration) {
-        const response = await fetch(studioAudio.src);
-        const bytes = await response.arrayBuffer();
-        const AudioCtx = window.AudioContext || window.webkitAudioContext;
-        const ctx = new AudioCtx();
-        let decoded;
+        await ensureOrt();
+        await acquireWakeLock();
         try {
-            decoded = await ctx.decodeAudioData(bytes);
+            say("ድምጹን በማዘጋጀት ላይ...");
+            const decoded = await decodeAudioTo16kMono(file);
+            say("ሞዴሉን በመጫን ላይ... (የመጀመሪያ ጊዜ ይቆያል)");
+            const session = await getOrCreateOnnxSession(modelRecord);
+
+            const t0 = performance.now();
+            const { emissions, frames } = await LyrivoAlign.computeEmissions(
+                session, ort, decoded.samples,
+                (done, total) => {
+                    const elapsed = (performance.now() - t0) / 1000;
+                    const eta = elapsed / done * (total - done);
+                    say(`ድምጹን በመተንተን ላይ... ${done}/${total} · የቀረው ~${formatETA(eta)}`);
+                }
+            );
+            const result = { emissions, frames, samplesLength: decoded.samples.length };
+            idbPut(`emis:${key}`, {
+                buf: emissions.buffer.slice(0), frames, samplesLength: result.samplesLength,
+                savedAt: new Date().toISOString()
+            }).catch(() => {});
+            return result;
         } finally {
-            if (ctx.close) ctx.close();
+            releaseWakeLock();
         }
+    })();
 
-        const channels = Math.min(2, decoded.numberOfChannels);
-        let kind = "aac";
-        let buffer = decoded;
-        let config = {
-            codec: "mp4a.40.2", sampleRate: decoded.sampleRate,
-            numberOfChannels: channels, bitrate: 192000
-        };
+    emissionJobs.set(key, job);
+    job.catch(() => emissionJobs.delete(key)); // ከተሳካ በ memory ይቆያል፤ ካልተሳካ እንደገና መሞከር ይቻላል
+    return job;
+}
 
-        let supported = false;
-        try {
-            const result = await AudioEncoder.isConfigSupported(config);
-            supported = !!(result && result.supported);
-        } catch (error) { supported = false; }
-
-        if (!supported) {
-            kind = "opus";
-            buffer = await resampleTo48k(decoded);
-            config = { codec: "opus", sampleRate: 48000, numberOfChannels: channels, bitrate: 128000 };
-            let opusOk = false;
-            try {
-                const result = await AudioEncoder.isConfigSupported(config);
-                opusOk = !!(result && result.supported);
-            } catch (error) { opusOk = false; }
-            if (!opusOk) return null;
-        }
-
-        const sampleRate = buffer.sampleRate;
-        const samples = [];
-        let desc = null;
-        let failure = null;
-
-        const encoder = new AudioEncoder({
-            output: (chunk, meta) => {
-                const data = new Uint8Array(chunk.byteLength);
-                chunk.copyTo(data);
-                if (!desc && meta && meta.decoderConfig && meta.decoderConfig.description) {
-                    desc = toBytes(meta.decoderConfig.description);
-                }
-                const micro = chunk.duration || (kind === "aac" ? 1024 / sampleRate * 1e6 : 20000);
-                samples.push({ data, dur: Math.max(1, Math.round(micro * sampleRate / 1e6)) });
-            },
-            error: error => { failure = error; }
-        });
-        encoder.configure(config);
-
-        const limit = Math.min(buffer.length, Math.ceil(duration * sampleRate));
-        const step = 4096;
-        for (let pos = 0; pos < limit; pos += step) {
-            if (failure) throw failure;
-            if (cancelRequested) { encoder.close(); return "cancelled"; }
-            const n = Math.min(step, limit - pos);
-            const planar = new Float32Array(n * channels);
-            for (let ch = 0; ch < channels; ch++) {
-                planar.set(buffer.getChannelData(ch).subarray(pos, pos + n), ch * n);
+function startBackgroundEmissions(file) {
+    if (!file) return;
+    getSavedModelRecord().then((rec) => {
+        if (!rec) return;
+        getEmissionsForSong(file, (msg) => {
+            if (uploadStatus && !generateTimingsBtn?.disabled) uploadStatus.textContent = `ዳራ ላይ: ${msg}`;
+        }).then(() => {
+            if (uploadStatus && !generateTimingsBtn?.disabled) {
+                uploadStatus.textContent = "✓ ድምጹ ተተንትኗል — አሁን ግጥሙን ጽፈው Generate ይንኩ (ወዲያው ያልቃል)።";
             }
-            const data = new AudioData({
-                format: "f32-planar", sampleRate, numberOfFrames: n, numberOfChannels: channels,
-                timestamp: Math.round(pos / sampleRate * 1e6), data: planar
-            });
-            encoder.encode(data);
-            data.close();
-            while (encoder.encodeQueueSize > 30) await wait(2);
+        }).catch(() => {});
+    }).catch(() => {});
+}
+
+if (songFileInput) {
+    songFileInput.addEventListener("change", () => {
+        const f = songFileInput.files?.[0];
+        if (f) startBackgroundEmissions(f);
+    });
+}
+
+// ===== OFFLINE BUTTON HANDLERS =====
+if (uploadSongBtn && songFileInput) {
+    uploadSongBtn.addEventListener("click", async () => {
+        const file = songFileInput.files?.[0];
+        if (!file) {
+            if (uploadStatus) uploadStatus.textContent = "እባክህ የድምጽ ፋይል (MP3/WAV) ምረጥ።";
+            return;
         }
-        await encoder.flush();
-        encoder.close();
-        if (failure) throw failure;
-        if (!samples.length) return null;
 
-        let preSkip = 312;
-        if (kind === "opus" && desc && desc.length >= 12) preSkip = desc[10] | (desc[11] << 8);
+        if (songFilenameInput && !songFilenameInput.value.trim()) {
+            songFilenameInput.value = file.name;
+            songFilenameInput.dispatchEvent(new Event("change"));
+        }
 
-        return { kind, sampleRate, timescale: sampleRate, channels, desc, preSkip, samples };
-    }
-
-    // Offline export: every frame is rendered and encoded at exactly 30 fps.
-    async function exportOffline(job) {
-        const total = Math.ceil(job.duration * FPS);
-
-        setMessage("Preparing audio...");
-        let audio = null;
         try {
-            audio = await encodeAudio(job.duration);
+            await saveSongToDevice(getProjectKeyName(), file);
+            if (uploadStatus) {
+                uploadStatus.textContent =
+                    `ተቀምጧል (Offline): ${file.name} (${formatMB(file.size)})`;
+            }
+        } catch (e) {
+            if (uploadStatus) uploadStatus.textContent = `ዘፈኑን ማስቀመጥ አልተቻለም: ${e.message}`;
+        }
+    });
+}
+
+if (saveLyricsBtn && lyricsTextInput) {
+    saveLyricsBtn.addEventListener("click", () => {
+        const lyrics = lyricsTextInput.value.trim();
+        if (!lyrics) {
+            if (lyricsStatus) lyricsStatus.textContent = "እባክህ ግጥም (Lyrics) አስገባ።";
+            return;
+        }
+
+        const keyName = getProjectKeyName();
+        localStorage.setItem(`lyrivo_lyrics_${keyName}`, lyrics);
+        const lineCount = lyrics.split(/\r?\n/).filter(l => l.trim()).length;
+
+        if (lyricsStatus) {
+            lyricsStatus.textContent =
+                `ተቀምጧል (Offline): ${lineCount} የግጥም መስመሮች (${keyName})።`;
+        }
+    });
+}
+
+if (loadTimingsBtn) {
+    loadTimingsBtn.addEventListener("click", () => {
+        const keyName = getProjectKeyName();
+        const found = restorePhrases(keyName);
+
+        if (!found) {
+            if (connectionStatus) {
+                connectionStatus.textContent =
+                    `ለ "${keyName}" የተቀመጠ timing አልተገኘም። Generate Word Timings ን ይጫኑ።`;
+            }
+            return;
+        }
+
+        renderPhrases();
+        const totalWords = phrases.reduce((sum, p) => sum + p.words.length, 0);
+        if (connectionStatus) {
+            connectionStatus.textContent =
+                `ተጭኗል (Offline): ${totalWords} Words እና ${phrases.length} Phrases።`;
+        }
+    });
+}
+
+const studioLink = document.getElementById("studioLink");
+if (studioLink) {
+    studioLink.addEventListener("click", () => {
+        savePhrases();
+        const keyName = getProjectKeyName();
+        studioLink.href = `./studio.html?filename=${encodeURIComponent(keyName)}`;
+    });
+}
+
+if (generateTimingsBtn) {
+    generateTimingsBtn.addEventListener("click", async () => {
+        if (timingGenerationStatus) {
+            timingGenerationStatus.textContent = "በመጀመር ላይ...";
+        }
+
+        const audioFile = songFileInput?.files?.[0];
+        const lyrics = lyricsTextInput?.value.trim() || "";
+
+        if (!audioFile) {
+            if (timingGenerationStatus) {
+                timingGenerationStatus.textContent = "እባክህ መጀመሪያ Song File (MP3/WAV) ምረጥ።";
+            }
+            return;
+        }
+
+        if (!lyrics) {
+            if (timingGenerationStatus) {
+                timingGenerationStatus.textContent = "እባክህ Song Lyrics አስገባ።";
+            }
+            return;
+        }
+
+        try {
+            await LyrivoAlign.loadFidelTable("./fidel_table.json");
+        } catch (e) {
+            if (timingGenerationStatus) timingGenerationStatus.textContent = `ስህተት: ${e.message}`;
+            return;
+        }
+        const words = LyrivoAlign.buildWords(lyrics);
+        if (words.length === 0) {
+            if (timingGenerationStatus) {
+                timingGenerationStatus.textContent = "በግጥሙ ውስጥ ምንም ቃላት አልተገኙም።";
+            }
+            return;
+        }
+
+        generateTimingsBtn.disabled = true;
+
+        try {
+            if (songFilenameInput && !songFilenameInput.value.trim()) {
+                songFilenameInput.value = audioFile.name;
+            }
+            const keyName = getProjectKeyName();
+            localStorage.setItem(`lyrivo_lyrics_${keyName}`, lyrics);
+
+            if (timingGenerationStatus) {
+                timingGenerationStatus.textContent = "1/3 ድምጹን በማዘጋጀት ላይ...";
+            }
+
+            saveSongToDevice(getProjectKeyName(), audioFile).catch(() => {});
+            const setStatus = (msg) => {
+                if (timingGenerationStatus) timingGenerationStatus.textContent = `1/2 ${msg}`;
+            };
+            const { emissions, frames, samplesLength } = await getEmissionsForSong(audioFile, setStatus);
+            const samples = { length: samplesLength };
+
+            if (timingGenerationStatus) {
+                timingGenerationStatus.textContent = "2/2 የቃላት ሰዓቶችን በማስላት ላይ...";
+            }
+            await new Promise((r) => setTimeout(r, 30));
+
+            const wordTimings = LyrivoAlign.alignEmissions(emissions, frames, words, samples.length);
+
+            nextPhraseId = 1;
+            phrases = wordTimings.map(w => ({
+                id: nextPhraseId++,
+                words: [w],
+                start: w.start,
+                end: w.end
+            }));
+
+            savePhrases();
+            renderPhrases();
+
+            if (timingGenerationStatus) {
+                timingGenerationStatus.textContent =
+                    `ተሳክቷል! ${wordTimings.length} Words እና ${phrases.length} Phrases ተዘጋጅተዋል።`;
+            }
         } catch (error) {
-            console.warn("Audio encoding failed:", error);
-            audio = null;
-        }
-        if (audio === "cancelled") return null;
-
-        const videoSamples = [];
-        let avcC = null;
-        let failure = null;
-
-        const encoder = new VideoEncoder({
-            output: (chunk, meta) => {
-                const data = new Uint8Array(chunk.byteLength);
-                chunk.copyTo(data);
-                if (!avcC && meta && meta.decoderConfig && meta.decoderConfig.description) {
-                    avcC = toBytes(meta.decoderConfig.description);
-                }
-                videoSamples.push({ data, key: chunk.type === "key" });
-            },
-            error: error => { failure = error; }
-        });
-        encoder.configure(job.videoConfig);
-
-        const frameMicros = 1e6 / FPS;
-        for (let i = 0; i < total; i++) {
-            if (cancelRequested) { encoder.close(); return null; }
-            if (failure) throw failure;
-
-            const t = Math.min(i / FPS, job.duration);
-            const values = frameValues(t, job.duration, job.motionPos);
-            job.renderer.draw(values.cam, values.pill);
-
-            const frame = new VideoFrame(job.glCanvas, {
-                timestamp: Math.round(i * frameMicros),
-                duration: Math.round(frameMicros)
-            });
-            encoder.encode(frame, { keyFrame: i % (FPS * 2) === 0 });
-            frame.close();
-
-            while (encoder.encodeQueueSize > 6) await wait(2);
-
-            if (i % 5 === 0) {
-                const percent = (i / total) * 100;
-                exportBar.style.width = percent.toFixed(1) + "%";
-                exportMsg.textContent = `Rendering ${percent.toFixed(0)}% (frame ${i} / ${total}) - keep this page open`;
-                await wait(0);
+            if (timingGenerationStatus) {
+                timingGenerationStatus.textContent = `ስህተት: ${error.message}`;
             }
-        }
-
-        exportMsg.textContent = "Finishing video...";
-        await encoder.flush();
-        encoder.close();
-        if (failure) throw failure;
-        if (!avcC || !videoSamples.length) throw new Error("The video encoder returned no data.");
-
-        const bytes = buildMp4({
-            width: job.outW,
-            height: job.outH,
-            avcC,
-            videoSamples,
-            videoTimescale: FPS * 1000,
-            videoTick: 1000,
-            audio
-        });
-
-        return {
-            blob: new Blob([bytes], { type: "video/mp4" }),
-            extension: "mp4",
-            note: audio ? "" : " (no sound: this browser could not encode audio)"
-        };
-    }
-
-    // Fallback: record in real time with MediaRecorder (can be choppy on slow phones).
-    async function exportRealtime(job) {
-        const { renderer, glCanvas, motionPos, duration } = job;
-
-        const videoStream = glCanvas.captureStream(FPS);
-        let audioStream = null;
-        if (studioAudio.captureStream) audioStream = studioAudio.captureStream();
-        else if (studioAudio.mozCaptureStream) audioStream = studioAudio.mozCaptureStream();
-
-        const tracks = [...videoStream.getVideoTracks()];
-        if (audioStream) tracks.push(...audioStream.getAudioTracks());
-
-        const mimeType = pickMimeType();
-        const recorder = new MediaRecorder(new MediaStream(tracks), {
-            ...(mimeType ? { mimeType } : {}),
-            videoBitsPerSecond: 5000000,
-            audioBitsPerSecond: 192000
-        });
-
-        const chunks = [];
-        recorder.ondataavailable = event => {
-            if (event.data && event.data.size) chunks.push(event.data);
-        };
-        const stopped = new Promise(resolve => { recorder.onstop = resolve; });
-
-        studioAudio.currentTime = 0;
-        await new Promise(resolve => {
-            if (studioAudio.currentTime === 0) return resolve();
-            studioAudio.addEventListener("seeked", resolve, { once: true });
-        });
-
-        renderer.draw(210, null);
-        recorder.start(1000);
-        await studioAudio.play();
-
-        const startedAt = performance.now();
-        let lastDrawn = 0;
-
-        await new Promise(resolve => {
-            function tick() {
-                const t = studioAudio.currentTime;
-                const now = performance.now();
-                if (cancelRequested) return resolve();
-
-                if (now - lastDrawn >= 1000 / FPS - 2) {
-                    lastDrawn = now;
-                    const values = frameValues(t, duration, motionPos);
-                    renderer.draw(values.cam, values.pill);
-                }
-
-                const percent = Math.min(100, (t / duration) * 100);
-                exportBar.style.width = percent.toFixed(1) + "%";
-                const elapsed = Math.round((now - startedAt) / 1000);
-                exportMsg.textContent =
-                    `Recording ${percent.toFixed(0)}% (${elapsed}s / ${Math.round(duration)}s) - keep this page open`;
-
-                if (studioAudio.ended || t >= duration - 0.03) return resolve();
-                requestAnimationFrame(tick);
-            }
-            requestAnimationFrame(tick);
-        });
-
-        const cancelled = cancelRequested;
-        if (!cancelled) {
-            const values = frameValues(duration, duration, motionPos);
-            renderer.draw(values.cam, values.pill);
-            await wait(500);
-        }
-
-        studioAudio.pause();
-        if (recorder.state !== "inactive") recorder.stop();
-        await stopped;
-        videoStream.getTracks().forEach(track => track.stop());
-
-        if (cancelled) return null;
-
-        const type = recorder.mimeType || mimeType || "video/webm";
-        return {
-            blob: new Blob(chunks, { type }),
-            extension: type.includes("mp4") ? "mp4" : "webm",
-            note: " (recorded in real time; if it looks choppy, use a browser with H.264 support)"
-        };
-    }
-
-    function explainNoEncoder() {
-        if (window.isSecureContext === false) {
-            return "Chrome turns off the fast video encoder on this address (" + location.origin +
-                " is not a secure origin), so the video would be choppy and low quality. " +
-                'Fix: open chrome://flags, search "Insecure origins treated as secure", ' +
-                "enable it, add " + location.origin + ", tap Relaunch, then export again. " +
-                'Or press "Export anyway" for a low quality copy.';
-        }
-        if (!window.VideoEncoder || !window.AudioEncoder) {
-            return "This browser has no fast video encoder (WebCodecs), so the video would be choppy. " +
-                'Update Chrome, or press "Export anyway" for a low quality copy.';
-        }
-        return "This device cannot encode H.264 at this size. Try 720 x 1280, or press " +
-            '"Export anyway" for a low quality copy.';
-    }
-
-    // በ APK ውስጥ ቪዲዮውን ወደ Gallery (Movies/Lyrivo) ያስቀምጣል፤ በ browser ውስጥ ደግሞ ያወርዳል
-    function blobChunkToBase64(blob) {
-        return new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(String(reader.result).split(",")[1] || "");
-            reader.onerror = () => reject(reader.error);
-            reader.readAsDataURL(blob);
-        });
-    }
-
-    async function deliverFile(blob, fileName) {
-        const cap = window.Capacitor;
-        const native = cap && typeof cap.isNativePlatform === "function" && cap.isNativePlatform();
-        if (native) {
-            // Capacitor core JS በዚህ app ውስጥ ስለማይጫን registerPlugin የለም፤ native bridge የሚሰጠውን Plugins proxy እንጠቀማለን
-            const saver = (typeof cap.registerPlugin === "function")
-                ? cap.registerPlugin("MediaSaver")
-                : (cap.Plugins && cap.Plugins.MediaSaver);
-            if (!saver) throw new Error("MediaSaver plugin አልተገኘም (APK እንደገና ይገንቡ)");
-            const mime = blob.type || (/\.webm$/i.test(fileName) ? "video/webm" : "video/mp4");
-            const { id } = await saver.begin({ name: fileName, mime });
-            try {
-                const CHUNK = 3 * 512 * 1024; // 1.5 MB (በ 3 የሚካፈል)
-                for (let offset = 0; offset < blob.size; offset += CHUNK) {
-                    const data = await blobChunkToBase64(blob.slice(offset, offset + CHUNK));
-                    await saver.append({ id, data });
-                    exportBar.style.width = Math.min(99, 90 + (offset / blob.size) * 9) + "%";
-                }
-                await saver.finish({ id });
-            } catch (error) {
-                try { await saver.abort({ id }); } catch (e) { /* ignore */ }
-                throw error;
-            }
-            return "ወደ Gallery (Movies/Lyrivo) ተቀምጧል።";
-        }
-
-        const link = document.createElement("a");
-        link.href = URL.createObjectURL(blob);
-        link.download = fileName;
-        document.body.appendChild(link);
-        link.click();
-        setTimeout(() => {
-            URL.revokeObjectURL(link.href);
-            link.remove();
-        }, 60000);
-        return "was downloaded.";
-    }
-
-    async function startExport() {
-        if (!studioAudio || !studioAudio.src) {
-            setMessage("ዘፈኑ ገና አልተጫነም — ከ Lyrics Editor ተመልሰህ Upload Song ንካ።");
-            return;
-        }
-        if (!studioPhrases.length) {
-            setMessage("No timed phrases found for this song.");
-            return;
-        }
-        if (!Number.isFinite(studioAudio.duration) || studioAudio.duration <= 0) {
-            setMessage("The song is still loading. Try again in a moment.");
-            return;
-        }
-
-        exporting = true;
-        cancelRequested = false;
-        exportBtn.textContent = "Cancel Export";
-        qualitySelect.disabled = true;
-        exportBar.style.width = "0%";
-        setMessage("Preparing...");
-
-        studioAudio.pause();
-        stopHighlightAnimation();
-        if (!highlightUnits) highlightUnits = buildHighlightUnits();
-
-        let quality = Number(qualitySelect.value) || 1;
-        let outW = Math.round(STAGE_W * quality);
-        let outH = Math.round(STAGE_H * quality);
-
-        // Prefer the exact, frame-by-frame H.264 path; fall back to real-time recording.
-        const bitrate = quality >= 1 ? 10000000 : 6000000;
-        let videoConfig = await findVideoConfig(outW, outH, bitrate);
-        if (!videoConfig && !window.MediaRecorder) {
-            throw new Error("This browser cannot export video.");
-        }
-        if (!videoConfig && !allowSlowExport) {
-            // Real-time recording is choppy: explain why and let the user decide.
-            setMessage(explainNoEncoder());
-            endUi();
-            allowSlowExport = true;
-            exportBtn.textContent = "Export anyway (low quality)";
-            return;
-        }
-        if (!videoConfig && quality > 0.7) {
-            // real-time recording is too heavy at 1080p on most phones
-            quality = 0.6667;
-            outW = Math.round(STAGE_W * quality);
-            outH = Math.round(STAGE_H * quality);
-        }
-
-        const bg = drawStageBackground(outW, outH);
-        const card = drawCardTexture(quality >= 1 ? 2 : 1.4);
-        const shadow = drawShadowTexture(quality);
-
-        const glCanvas = document.createElement("canvas");
-        glCanvas.width = outW;
-        glCanvas.height = outH;
-        glCanvas.style.cssText =
-            "position:fixed;right:0;bottom:0;width:2px;height:2px;opacity:0.01;pointer-events:none;";
-        document.body.appendChild(glCanvas);
-
-        let renderer;
-        try {
-            renderer = createRenderer(glCanvas, bg, card, shadow);
-        } catch (error) {
-            glCanvas.remove();
-            throw error;
-        }
-
-        let wakeLock = null;
-        try {
-            if (navigator.wakeLock) wakeLock = await navigator.wakeLock.request("screen");
-        } catch (error) { /* optional */ }
-
-        const job = {
-            renderer, glCanvas, outW, outH, videoConfig,
-            duration: studioAudio.duration,
-            motionPos: cardPos(previewMotion) || { x: 0, y: 0 }
-        };
-
-        let result = null;
-        try {
-            setMessage(videoConfig
-                ? "Mode: exact 30 fps H.264 (best quality)..."
-                : "Mode: real-time recording (low quality)...");
-            result = videoConfig ? await exportOffline(job) : await exportRealtime(job);
         } finally {
-            renderer.dispose();
-            glCanvas.remove();
-            if (wakeLock) { try { await wakeLock.release(); } catch (error) { /* ignore */ } }
-            studioAudio.pause();
-            studioAudio.currentTime = 0;
-            updatePhraseFromAudio();
+            generateTimingsBtn.disabled = false;
         }
+    });
+}
 
-        if (!result) {
-            setMessage("Export cancelled.");
-            exportBar.style.width = "0%";
-            endUi();
-            return;
-        }
-
-        const title = (previewSongTitle && previewSongTitle.textContent || "lyrics").trim() || "lyrics";
-        const safeName = title.replace(/[\\/:*?"<>|]+/g, "").slice(0, 60) || "lyrics";
-        const fileName = `${safeName}-lyrivo.${result.extension}`;
-
-        let savedMsg = "was downloaded.";
-        try {
-            savedMsg = await deliverFile(result.blob, fileName);
-        } catch (error) {
-            setMessage("ቪዲዮውን ማስቀመጥ አልተቻለም: " + (error && error.message ? error.message : error));
-            exportBar.style.width = "0%";
-            endUi();
-            return;
-        }
-
-        exportBar.style.width = "100%";
-        const sizeMb = (result.blob.size / 1048576).toFixed(1);
-        setMessage(`Done! ${fileName} (${sizeMb} MB) ${savedMsg}${result.note}`);
-        endUi();
-    }
-
-    window.lyrivoExport = { start: startExport };
-})();
+// Initial restore
+const initialKey = getProjectKeyName();
+if (initialKey && restorePhrases(initialKey)) {
+    renderPhrases();
+} else {
+    renderPhrases();
+}
+refreshSavedModelStatus();
