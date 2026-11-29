@@ -1,71 +1,69 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="am">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <meta name="theme-color" content="#0b0f17" />
-  <title>Lyrivo — Offline Lyrics Studio</title>
-  <link rel="stylesheet" href="./style.css" />
+  <meta name="theme-color" content="#070a12" />
+  <title>Lyrivo</title>
+  <link rel="stylesheet" href="./style.css?v=10" />
 </head>
 <body>
+  <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
+
   <div class="app-shell">
-    <!-- Top App Bar -->
     <header class="app-header">
       <div class="brand">
-        <div class="brand-logo">L</div>
+        <div class="brand-logo"><span>L</span></div>
         <div>
-          <h1>LYRIVO</h1>
-          <p class="subtitle">Offline Lyrics & Timing Engine</p>
+          <h1>Lyrivo</h1>
+          <p class="subtitle">Offline Lyrics &amp; Timing Engine</p>
         </div>
       </div>
-      <a href="./studio.html" id="studioLink" class="studio-pill">
-        <span>Studio</span>
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-          <path d="M5 12h14M13 5l7 7-7 7"/>
-        </svg>
-      </a>
+      <div class="stat-chip"><span class="dot"></span><span id="wordCount">0 Words · 0 Phrases</span></div>
     </header>
 
-    <!-- Live Counter Bar -->
-    <div class="stats-bar">
-      <div class="stat-chip">
-        <span id="wordCount">0 Words · 0 Phrases</span>
-      </div>
-    </div>
+    <nav class="stepper" aria-label="Progress">
+      <div class="step" data-step="model"><b>1</b><span>Model</span></div>
+      <div class="step-line"></div>
+      <div class="step" data-step="song"><b>2</b><span>Song</span></div>
+      <div class="step-line"></div>
+      <div class="step" data-step="lyrics"><b>3</b><span>Lyrics</span></div>
+      <div class="step-line"></div>
+      <div class="step" data-step="timing"><b>4</b><span>Timing</span></div>
+    </nav>
 
     <main class="app-content">
-      <!-- Card 1: MMS_FA Offline Model Slot -->
-      <section class="app-card">
+      <section class="app-card" id="sec-model" style="--i:0">
         <div class="card-header">
-          <h2>MMS_FA Model (.onnx)</h2>
+          <div class="card-title"><i class="ico">⚙</i><h2>MMS_FA Model</h2></div>
           <span class="badge">Offline Engine</span>
         </div>
-        <div class="file-drop">
+        <label class="file-drop">
           <input type="file" id="modelFile" accept=".onnx" />
-          <p class="file-hint">Select mms_fa_dynamic_int8.onnx from your phone</p>
-        </div>
-        <button id="loadModelBtn" class="btn btn-primary" type="button">Save MMS Model</button>
+          <span class="drop-icon">⬆</span>
+          <span class="file-hint">mms_fa_dynamic_int8.onnx ከስልክህ ምረጥ</span>
+        </label>
+        <button id="loadModelBtn" class="btn btn-primary" type="button"><span>Save MMS Model</span></button>
         <div id="modelStatus" class="status-msg"></div>
       </section>
 
-      <!-- Card 2: Song Upload -->
-      <section class="app-card">
+      <section class="app-card" id="sec-song" style="--i:1">
         <div class="card-header">
-          <h2>Song Upload</h2>
+          <div class="card-title"><i class="ico">♪</i><h2>Song</h2></div>
           <span class="badge">MP3 / WAV</span>
         </div>
-        <div class="file-drop">
+        <label class="file-drop">
           <input type="file" id="songFile" accept=".mp3,.wav,audio/*" />
-          <p class="file-hint">Select an audio track from your device</p>
-        </div>
-        <button id="uploadSongBtn" class="btn btn-primary" type="button">Upload Song</button>
+          <span class="drop-icon">♫</span>
+          <span class="file-hint">ዘፈኑን ከስልክህ ምረጥ</span>
+        </label>
+        <button id="uploadSongBtn" class="btn btn-primary" type="button"><span>Upload Song</span></button>
         <div id="uploadStatus" class="status-msg"></div>
       </section>
 
-      <!-- Card 3: Song Connection & Metadata -->
-      <section class="app-card">
+      <section class="app-card" id="sec-meta" style="--i:2">
         <div class="card-header">
-          <h2>Song & Metadata</h2>
+          <div class="card-title"><i class="ico">✎</i><h2>Song &amp; Metadata</h2></div>
           <span class="badge">Local</span>
         </div>
         <div class="form-grid">
@@ -84,42 +82,54 @@
           <div class="input-group">
             <label for="artistPhoto">Artist Photo (Optional)</label>
             <input type="file" id="artistPhoto" accept="image/*" />
-            <img id="artistPhotoPreview" alt="Artist preview" hidden style="width:64px;height:64px;border-radius:12px;object-fit:cover;margin-top:8px;" />
+            <img id="artistPhotoPreview" class="photo-preview" alt="Artist preview" hidden />
           </div>
         </div>
-        <button id="loadTimingsBtn" class="btn btn-secondary" type="button">Load Word Timings</button>
+        <button id="loadTimingsBtn" class="btn btn-secondary" type="button"><span>Load Word Timings</span></button>
         <div id="connectionStatus" class="status-msg"></div>
       </section>
 
-      <!-- Card 4: Lyrics Editor -->
-      <section class="app-card">
+      <section class="app-card" id="sec-lyrics" style="--i:3">
         <div class="card-header">
-          <h2>Lyrics Editor</h2>
-          <span class="badge">Lines & Stanzas</span>
+          <div class="card-title"><i class="ico">☰</i><h2>Lyrics Editor</h2></div>
+          <span class="badge">Lines &amp; Stanzas</span>
         </div>
         <div class="input-group">
           <label for="lyricsText">Song Lyrics (one line per row)</label>
           <textarea id="lyricsText" rows="8" placeholder="Paste or type your song lyrics here...&#10;Leave an empty line between stanzas."></textarea>
         </div>
         <div class="btn-row">
-          <button id="saveLyricsBtn" class="btn btn-secondary" type="button">Save Lyrics</button>
-          <button id="generateTimingsBtn" class="btn btn-accent" type="button">Generate Word Timings</button>
+          <button id="saveLyricsBtn" class="btn btn-secondary" type="button"><span>Save Lyrics</span></button>
+          <button id="generateTimingsBtn" class="btn btn-accent" type="button"><span>Generate Word Timings</span></button>
         </div>
+        <div id="lyricsStatus" class="status-msg"></div>
         <div id="timingGenerationStatus" class="status-msg"></div>
       </section>
 
-      <!-- Card 5: Phrase & Word Timings -->
-      <section class="app-card" id="phrases-section">
+      <section class="app-card" id="phrases-section" style="--i:4">
         <div class="card-header">
-          <h2>Phrase & Word Timings</h2>
-          <button id="mergeSelectedBtn" class="btn btn-secondary" type="button" style="width:auto;padding:6px 12px;font-size:0.8rem;" disabled>Merge Selected</button>
+          <div class="card-title"><i class="ico">⏱</i><h2>Phrase Timings</h2></div>
+          <button id="mergeSelectedBtn" class="btn btn-secondary btn-small" type="button" disabled><span>Merge Selected</span></button>
         </div>
         <div id="phraseList" class="phrases-list"></div>
       </section>
     </main>
   </div>
 
-  <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.19.2/dist/ort.min.js"></script>
+  <nav class="bottom-nav">
+    <a href="#sec-model" class="nav-item active" data-nav="project">
+      <svg viewBox="0 0 24 24"><path d="M4 5h16M4 12h16M4 19h10"/></svg><span>Project</span>
+    </a>
+    <a href="#phrases-section" class="nav-item" data-nav="timings">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l3 2M9 3h6"/></svg><span>Timings</span>
+    </a>
+    <a href="./studio.html" id="studioLink" class="nav-item nav-studio">
+      <svg viewBox="0 0 24 24"><path d="M6 4l14 8-14 8z"/></svg><span>Studio</span>
+    </a>
+  </nav>
+
+  <script src="./ort/ort.min.js"></script>
   <script src="./app.js"></script>
+  <script src="./ui.js"></script>
 </body>
 </html>
