@@ -1158,9 +1158,53 @@ void main() {
             '"Export anyway" for a low quality copy.';
     }
 
+    // በ APK ውስጥ ቪዲዮውን ወደ Gallery (Movies/Lyrivo) ያስቀምጣል፤ በ browser ውስጥ ደግሞ ያወርዳል
+    function blobChunkToBase64(blob) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result).split(",")[1] || "");
+            reader.onerror = () => reject(reader.error);
+            reader.readAsDataURL(blob);
+        });
+    }
+
+    async function deliverFile(blob, fileName) {
+        const cap = window.Capacitor;
+        const native = cap && typeof cap.isNativePlatform === "function" && cap.isNativePlatform();
+        if (native) {
+            const saver = cap.registerPlugin("MediaSaver");
+            const mime = blob.type || (/\.webm$/i.test(fileName) ? "video/webm" : "video/mp4");
+            const { id } = await saver.begin({ name: fileName, mime });
+            try {
+                const CHUNK = 3 * 512 * 1024; // 1.5 MB (በ 3 የሚካፈል)
+                for (let offset = 0; offset < blob.size; offset += CHUNK) {
+                    const data = await blobChunkToBase64(blob.slice(offset, offset + CHUNK));
+                    await saver.append({ id, data });
+                    exportBar.style.width = Math.min(99, 90 + (offset / blob.size) * 9) + "%";
+                }
+                await saver.finish({ id });
+            } catch (error) {
+                try { await saver.abort({ id }); } catch (e) { /* ignore */ }
+                throw error;
+            }
+            return "ወደ Gallery (Movies/Lyrivo) ተቀምጧል።";
+        }
+
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(blob);
+        link.download = fileName;
+        document.body.appendChild(link);
+        link.click();
+        setTimeout(() => {
+            URL.revokeObjectURL(link.href);
+            link.remove();
+        }, 60000);
+        return "was downloaded.";
+    }
+
     async function startExport() {
         if (!studioAudio || !studioAudio.src) {
-            setMessage("Connect the song first (Song Audio > Connect / Load Song).");
+            setMessage("ዘፈኑ ገና አልተጫነም — ከ Lyrics Editor ተመልሰህ Upload Song ንካ።");
             return;
         }
         if (!studioPhrases.length) {
@@ -1264,19 +1308,19 @@ void main() {
         const safeName = title.replace(/[\\/:*?"<>|]+/g, "").slice(0, 60) || "lyrics";
         const fileName = `${safeName}-lyrivo.${result.extension}`;
 
-        const link = document.createElement("a");
-        link.href = URL.createObjectURL(result.blob);
-        link.download = fileName;
-        document.body.appendChild(link);
-        link.click();
-        setTimeout(() => {
-            URL.revokeObjectURL(link.href);
-            link.remove();
-        }, 60000);
+        let savedMsg = "was downloaded.";
+        try {
+            savedMsg = await deliverFile(result.blob, fileName);
+        } catch (error) {
+            setMessage("ቪዲዮውን ማስቀመጥ አልተቻለም: " + (error && error.message ? error.message : error));
+            exportBar.style.width = "0%";
+            endUi();
+            return;
+        }
 
         exportBar.style.width = "100%";
         const sizeMb = (result.blob.size / 1048576).toFixed(1);
-        setMessage(`Done! ${fileName} (${sizeMb} MB) was downloaded.${result.note}`);
+        setMessage(`Done! ${fileName} (${sizeMb} MB) ${savedMsg}${result.note}`);
         endUi();
     }
 
