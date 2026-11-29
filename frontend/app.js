@@ -386,6 +386,19 @@ async function getSavedModelRecord() {
     });
 }
 
+async function saveSongToDevice(keyName, file) {
+    const db = await openModelDB();
+    const copy = new Blob([await file.arrayBuffer()], { type: file.type || "audio/mpeg" });
+    const record = { name: file.name, size: copy.size, savedAt: new Date().toISOString(), blob: copy };
+    await new Promise((resolve, reject) => {
+        const tx = db.transaction(MODEL_STORE_NAME, "readwrite");
+        const req = tx.objectStore(MODEL_STORE_NAME).put(record, `song:${keyName}`);
+        req.onsuccess = () => resolve();
+        req.onerror = () => reject(req.error || new Error("ዘፈኑን ማስቀመጥ አልተቻለም"));
+    });
+    return record;
+}
+
 function formatMB(bytes) {
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
@@ -978,7 +991,7 @@ function computeWordTimingsFromModelOrAudio(words, durationSec, emissionsTensor)
 
 // ===== OFFLINE BUTTON HANDLERS =====
 if (uploadSongBtn && songFileInput) {
-    uploadSongBtn.addEventListener("click", () => {
+    uploadSongBtn.addEventListener("click", async () => {
         const file = songFileInput.files?.[0];
         if (!file) {
             if (uploadStatus) uploadStatus.textContent = "እባክህ የድምጽ ፋይል (MP3/WAV) ምረጥ።";
@@ -990,9 +1003,14 @@ if (uploadSongBtn && songFileInput) {
             songFilenameInput.dispatchEvent(new Event("change"));
         }
 
-        if (uploadStatus) {
-            uploadStatus.textContent =
-                `ዝግጁ ነው (Offline): ${file.name} (${formatMB(file.size)})`;
+        try {
+            await saveSongToDevice(getProjectKeyName(), file);
+            if (uploadStatus) {
+                uploadStatus.textContent =
+                    `ተቀምጧል (Offline): ${file.name} (${formatMB(file.size)})`;
+            }
+        } catch (e) {
+            if (uploadStatus) uploadStatus.textContent = `ዘፈኑን ማስቀመጥ አልተቻለም: ${e.message}`;
         }
     });
 }
@@ -1109,6 +1127,7 @@ if (generateTimingsBtn) {
             await ensureOrt();
 
             const decoded = await decodeAudioTo16kMono(audioFile);
+            saveSongToDevice(getProjectKeyName(), audioFile).catch(() => {});
             const samples = decoded.samples;
 
             if (timingGenerationStatus) {
