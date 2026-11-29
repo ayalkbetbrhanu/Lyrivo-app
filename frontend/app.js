@@ -843,7 +843,7 @@ async function decodeAudioTo16kMono(file) {
     source.connect(offlineCtx.destination);
     source.start(0);
 
-    const rendered = await offlineCtx.render();
+    const rendered = await offlineCtx.startRendering();
     const monoData = rendered.getChannelData(0);
 
     return {
