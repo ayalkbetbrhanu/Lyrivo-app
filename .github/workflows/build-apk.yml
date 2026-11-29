@@ -24,6 +24,30 @@ jobs:
           distribution: "temurin"
           java-version: "17"
 
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Generate fidel_table.json
+        run: |
+          pip install uroman
+          cd frontend
+          python ../scripts/make_fidel_table.py
+          ls -la fidel_table.json
+
+      - name: Bundle ONNX Runtime Web
+        run: |
+          mkdir -p frontend/ort
+          npm pack onnxruntime-web@1.19.2
+          tar -xzf onnxruntime-web-1.19.2.tgz
+          cp package/dist/ort.min.js frontend/ort/
+          for f in package/dist/*.wasm package/dist/*.mjs; do
+            case "$f" in *jsep*) ;; *) cp "$f" frontend/ort/ ;; esac
+          done
+          rm -rf package onnxruntime-web-1.19.2.tgz
+          ls -la frontend/ort
+
       - name: Accept Android SDK licenses
         run: |
           yes | sdkmanager --licenses > /dev/null 2>&1 || true
