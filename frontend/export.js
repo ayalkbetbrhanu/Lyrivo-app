@@ -1172,7 +1172,11 @@ void main() {
         const cap = window.Capacitor;
         const native = cap && typeof cap.isNativePlatform === "function" && cap.isNativePlatform();
         if (native) {
-            const saver = cap.registerPlugin("MediaSaver");
+            // Capacitor core JS በዚህ app ውስጥ ስለማይጫን registerPlugin የለም፤ native bridge የሚሰጠውን Plugins proxy እንጠቀማለን
+            const saver = (typeof cap.registerPlugin === "function")
+                ? cap.registerPlugin("MediaSaver")
+                : (cap.Plugins && cap.Plugins.MediaSaver);
+            if (!saver) throw new Error("MediaSaver plugin አልተገኘም (APK እንደገና ይገንቡ)");
             const mime = blob.type || (/\.webm$/i.test(fileName) ? "video/webm" : "video/mp4");
             const { id } = await saver.begin({ name: fileName, mime });
             try {
