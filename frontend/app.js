@@ -353,11 +353,13 @@ function openModelDB() {
 
 async function saveModelToDevice(file) {
     const db = await openModelDB();
+    // የተመረጠው ፋይል ማጣቀሻ ሳይሆን እውነተኛ ቅጂ እናከማቻለን (WebView ላይ ማጣቀሻው ሊጠፋ ይችላል)
+    const copy = new Blob([await file.arrayBuffer()], { type: "application/octet-stream" });
     const record = {
         name: file.name,
-        size: file.size,
+        size: copy.size,
         savedAt: new Date().toISOString(),
-        blob: file
+        blob: copy
     };
 
     return new Promise((resolve, reject) => {
@@ -433,6 +435,10 @@ if (loadModelBtn && modelFileInput) {
 
         try {
             const saved = await saveModelToDevice(file);
+            const check = await getSavedModelRecord();
+            if (!check || !check.blob || check.blob.size !== saved.size) {
+                throw new Error("ሞዴሉ ተቀምጦ መልሶ ማንበብ አልተቻለም (ማከማቻ ሞልቷል ሊሆን ይችላል)");
+            }
             loadedModelMeta = {
                 name: saved.name,
                 size: saved.size,
@@ -1091,8 +1097,15 @@ if (generateTimingsBtn) {
                 timingGenerationStatus.textContent = "1/3 ድምጹን በማዘጋጀት ላይ...";
             }
 
-            const modelRecord = await getSavedModelRecord().catch(() => null);
-            if (!modelRecord) throw new Error("መጀመሪያ MMS ሞዴሉን (.onnx) 'Save MMS Model' ብለህ አስቀምጥ።");
+            let modelRecord = null;
+            try {
+                modelRecord = await getSavedModelRecord();
+            } catch (e) {
+                throw new Error("የተቀመጠውን ሞዴል ማንበብ አልተቻለም: " + (e && e.message ? e.message : e));
+            }
+            if (!modelRecord || !modelRecord.blob) {
+                throw new Error("ሞዴል አልተገኘም። 'Save MMS Model' እንደገና ንካ (ሞዴሉ ከስልኩ ጠፍቷል)።");
+            }
             await ensureOrt();
 
             const decoded = await decodeAudioTo16kMono(audioFile);
