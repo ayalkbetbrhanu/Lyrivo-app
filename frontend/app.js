@@ -989,6 +989,125 @@ function computeWordTimingsFromModelOrAudio(words, durationSec, emissionsTensor)
     });
 }
 
+
+// ===== EMISSIONS CACHE + BACKGROUND PRECOMPUTE =====
+// ከባዱ ስራ (ሞዴሉ ድምጹን መተንተን) ግጥም አይፈልግም፤ ስለዚህ ዘፈን እንደተመረጠ በጀርባ ይሰራና ይቀመጣል።
+const emissionJobs = new Map(); // fileKey -> Promise
+const emissionListeners = new Map(); // fileKey -> Set<callback>
+let wakeLockHandle = null;
+
+function songFileKey(file) {
+    return `${file.name}:${file.size}:${file.lastModified || 0}`;
+}
+
+async function acquireWakeLock() {
+    try {
+        if (navigator.wakeLock && !wakeLockHandle) {
+            wakeLockHandle = await navigator.wakeLock.request("screen");
+            wakeLockHandle.addEventListener("release", () => { wakeLockHandle = null; });
+        }
+    } catch (e) { /* ignore */ }
+}
+function releaseWakeLock() {
+    try { if (wakeLockHandle) wakeLockHandle.release(); } catch (e) { /* ignore */ }
+    wakeLockHandle = null;
+}
+
+async function idbGet(key) {
+    const db = await openModelDB();
+    return new Promise((resolve, reject) => {
+        const req = db.transaction(MODEL_STORE_NAME, "readonly").objectStore(MODEL_STORE_NAME).get(key);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => reject(req.error);
+    });
+}
+async function idbPut(key, value) {
+    const db = await openModelDB();
+    return new Promise((resolve, reject) => {
+        const req = db.transaction(MODEL_STORE_NAME, "readwrite").objectStore(MODEL_STORE_NAME).put(value, key);
+        req.onsuccess = () => resolve();
+        req.onerror = () => reject(req.error);
+    });
+}
+
+function formatETA(sec) {
+    sec = Math.max(0, Math.round(sec));
+    return sec >= 60 ? `${Math.floor(sec / 60)}ደ ${sec % 60}ሰ` : `${sec}ሰ`;
+}
+
+// ለአንድ ዘፈን emissions ይሰጣል (ካለ ከ cache፣ ከሌለ ያሰላል፤ በሂደት ላይ ከሆነ ያንኑ ይጠብቃል)
+function getEmissionsForSong(file, onStatus) {
+    const key = songFileKey(file);
+    if (!emissionListeners.has(key)) emissionListeners.set(key, new Set());
+    const listeners = emissionListeners.get(key);
+    if (onStatus) listeners.add(onStatus);
+    const say = (msg) => listeners.forEach((fn) => { try { fn(msg); } catch (e) { /* ignore */ } });
+    if (emissionJobs.has(key)) return emissionJobs.get(key);
+
+    const job = (async () => {
+        const cached = await idbGet(`emis:${key}`).catch(() => null);
+        if (cached && cached.buf && cached.frames > 0) {
+            return { emissions: new Float32Array(cached.buf), frames: cached.frames, samplesLength: cached.samplesLength };
+        }
+
+        const modelRecord = await getSavedModelRecord();
+        if (!modelRecord || !modelRecord.blob) {
+            throw new Error("ሞዴል አልተገኘም። 'Save MMS Model' እንደገና ንካ።");
+        }
+        await ensureOrt();
+        await acquireWakeLock();
+        try {
+            say("ድምጹን በማዘጋጀት ላይ...");
+            const decoded = await decodeAudioTo16kMono(file);
+            say("ሞዴሉን በመጫን ላይ... (የመጀመሪያ ጊዜ ይቆያል)");
+            const session = await getOrCreateOnnxSession(modelRecord);
+
+            const t0 = performance.now();
+            const { emissions, frames } = await LyrivoAlign.computeEmissions(
+                session, ort, decoded.samples,
+                (done, total) => {
+                    const elapsed = (performance.now() - t0) / 1000;
+                    const eta = elapsed / done * (total - done);
+                    say(`ድምጹን በመተንተን ላይ... ${done}/${total} · የቀረው ~${formatETA(eta)}`);
+                }
+            );
+            const result = { emissions, frames, samplesLength: decoded.samples.length };
+            idbPut(`emis:${key}`, {
+                buf: emissions.buffer.slice(0), frames, samplesLength: result.samplesLength,
+                savedAt: new Date().toISOString()
+            }).catch(() => {});
+            return result;
+        } finally {
+            releaseWakeLock();
+        }
+    })();
+
+    emissionJobs.set(key, job);
+    job.catch(() => emissionJobs.delete(key)); // ከተሳካ በ memory ይቆያል፤ ካልተሳካ እንደገና መሞከር ይቻላል
+    return job;
+}
+
+function startBackgroundEmissions(file) {
+    if (!file) return;
+    getSavedModelRecord().then((rec) => {
+        if (!rec) return;
+        getEmissionsForSong(file, (msg) => {
+            if (uploadStatus && !generateTimingsBtn?.disabled) uploadStatus.textContent = `ዳራ ላይ: ${msg}`;
+        }).then(() => {
+            if (uploadStatus && !generateTimingsBtn?.disabled) {
+                uploadStatus.textContent = "✓ ድምጹ ተተንትኗል — አሁን ግጥሙን ጽፈው Generate ይንኩ (ወዲያው ያልቃል)።";
+            }
+        }).catch(() => {});
+    }).catch(() => {});
+}
+
+if (songFileInput) {
+    songFileInput.addEventListener("change", () => {
+        const f = songFileInput.files?.[0];
+        if (f) startBackgroundEmissions(f);
+    });
+}
+
 // ===== OFFLINE BUTTON HANDLERS =====
 if (uploadSongBtn && songFileInput) {
     uploadSongBtn.addEventListener("click", async () => {
@@ -1115,37 +1234,15 @@ if (generateTimingsBtn) {
                 timingGenerationStatus.textContent = "1/3 ድምጹን በማዘጋጀት ላይ...";
             }
 
-            let modelRecord = null;
-            try {
-                modelRecord = await getSavedModelRecord();
-            } catch (e) {
-                throw new Error("የተቀመጠውን ሞዴል ማንበብ አልተቻለም: " + (e && e.message ? e.message : e));
-            }
-            if (!modelRecord || !modelRecord.blob) {
-                throw new Error("ሞዴል አልተገኘም። 'Save MMS Model' እንደገና ንካ (ሞዴሉ ከስልኩ ጠፍቷል)።");
-            }
-            await ensureOrt();
-
-            const decoded = await decodeAudioTo16kMono(audioFile);
             saveSongToDevice(getProjectKeyName(), audioFile).catch(() => {});
-            const samples = decoded.samples;
+            const setStatus = (msg) => {
+                if (timingGenerationStatus) timingGenerationStatus.textContent = `1/2 ${msg}`;
+            };
+            const { emissions, frames, samplesLength } = await getEmissionsForSong(audioFile, setStatus);
+            const samples = { length: samplesLength };
 
             if (timingGenerationStatus) {
-                timingGenerationStatus.textContent = `2/3 ሞዴሉን በመጫን ላይ... (የመጀመሪያ ጊዜ ይቆያል)`;
-            }
-            const session = await getOrCreateOnnxSession(modelRecord);
-
-            const { emissions, frames } = await LyrivoAlign.computeEmissions(
-                session, ort, samples,
-                (done, total) => {
-                    if (timingGenerationStatus) {
-                        timingGenerationStatus.textContent = `2/3 ድምጹን በመተንተን ላይ... ${done}/${total}`;
-                    }
-                }
-            );
-
-            if (timingGenerationStatus) {
-                timingGenerationStatus.textContent = "3/3 የቃላት ሰዓቶችን በማስላት ላይ...";
+                timingGenerationStatus.textContent = "2/2 የቃላት ሰዓቶችን በማስላት ላይ...";
             }
             await new Promise((r) => setTimeout(r, 30));
 
