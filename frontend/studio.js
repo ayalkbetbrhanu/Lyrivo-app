@@ -861,60 +861,45 @@ function stopHighlightAnimation() {
     }
 }
 
-connectAudioBtn?.addEventListener("click", async () => {
-    const apiKey = studioApiKey?.value.trim() || "";
+function openStudioDB() {
+    return new Promise((resolve, reject) => {
+        const req = indexedDB.open("LyrivoOfflineDB", 1);
+        req.onupgradeneeded = () => {
+            const db = req.result;
+            if (!db.objectStoreNames.contains("models")) db.createObjectStore("models");
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error || new Error("ማከማቻውን መክፈት አልተቻለም"));
+    });
+}
 
-    if (!studioFilename || !/^[0-9a-f]{32}\.(mp3|wav)$/.test(studioFilename)) {
-        if (audioStatus) audioStatus.textContent = "Invalid or missing song filename";
+async function loadSongFromDevice() {
+    if (!studioFilename) {
+        if (audioStatus) audioStatus.textContent = "የዘፈን ስም አልተገኘም — ከ Lyrics Editor ተመልሰህ ክፈት";
         return;
     }
-
-    if (!apiKey) {
-        if (audioStatus) audioStatus.textContent = "Please enter your API Key";
-        return;
-    }
-
-    connectAudioBtn.disabled = true;
-    if (audioStatus) audioStatus.textContent = "Connecting to song...";
+    if (connectAudioBtn) connectAudioBtn.disabled = true;
+    if (audioStatus) audioStatus.textContent = "ዘፈኑን በማምጣት ላይ...";
 
     try {
-        const response = await fetch(
-            `/audio/${encodeURIComponent(studioFilename)}`,
-            {
-                method: "GET",
-                headers: {
-                    "X-API-Key": apiKey
-                }
-            }
-        );
-
-        if (!response.ok) {
-            throw new Error(
-                response.status === 401 || response.status === 403
-                    ? "API Key is incorrect or unauthorized"
-                    : `Audio loading failed (${response.status})`
-            );
+        const db = await openStudioDB();
+        const record = await new Promise((resolve, reject) => {
+            const req = db.transaction("models", "readonly").objectStore("models").get(`song:${studioFilename}`);
+            req.onsuccess = () => resolve(req.result || null);
+            req.onerror = () => reject(req.error);
+        });
+        if (!record || !record.blob || !record.blob.size) {
+            throw new Error("ዘፈኑ በስልኩ ውስጥ አልተገኘም — በ Lyrics Editor 'Upload Song' ንካ");
         }
 
-        const audioBlob = await response.blob();
-        if (!audioBlob.size) {
-            throw new Error("The audio file is empty");
-        }
-
-        if (studioAudioUrl) {
-            URL.revokeObjectURL(studioAudioUrl);
-        }
-
-        studioAudioUrl = URL.createObjectURL(audioBlob);
+        if (studioAudioUrl) URL.revokeObjectURL(studioAudioUrl);
+        studioAudioUrl = URL.createObjectURL(record.blob);
         studioAudio.src = studioAudioUrl;
         studioAudio.load();
 
         loadStudioPhraseData();
 
-        if (audioStatus) {
-            audioStatus.textContent =
-                `Song connected · ${studioPhrases.length} timed phrases`;
-        }
+        if (audioStatus) audioStatus.textContent = `Song ready · ${studioPhrases.length} timed phrases`;
         if (previewStatus) {
             previewStatus.textContent = studioPhrases.length
                 ? `Ready · ${studioPhrases.length} phrases`
@@ -922,12 +907,15 @@ connectAudioBtn?.addEventListener("click", async () => {
         }
         updatePhraseFromAudio();
     } catch (error) {
-        console.error("Audio connection error:", error);
+        console.error("Song load error:", error);
         if (audioStatus) audioStatus.textContent = error.message;
     } finally {
-        connectAudioBtn.disabled = false;
+        if (connectAudioBtn) connectAudioBtn.disabled = false;
     }
-});
+}
+
+connectAudioBtn?.addEventListener("click", loadSongFromDevice);
+loadSongFromDevice();
 
 studioAudio?.addEventListener("timeupdate", updatePhraseFromAudio);
 studioAudio?.addEventListener("seeked", updatePhraseFromAudio);
@@ -942,7 +930,7 @@ studioAudio?.addEventListener("pause", () => {
 
 document.getElementById("playPreviewBtn")?.addEventListener("click", async () => {
     if (!studioAudio?.src) {
-        if (audioStatus) audioStatus.textContent = "Connect the song first";
+        if (audioStatus) audioStatus.textContent = "ዘፈኑ ገና አልተጫነም";
         applyAnimation();
         if (previewStatus) previewStatus.textContent = "Preview animation playing";
         return;
