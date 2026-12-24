@@ -215,6 +215,227 @@
   if (typeof module !== "undefined") module.exports = root.LyrivoAlign;
 })(typeof window !== "undefined" ? window : globalThis);
 
+/* ===== student.js: የ Lyrivo አማርኛ aligner (log-mel ግብዓት + CTC) =====
+   ሞዴል: aligner_int8.onnx   ግብዓት "mel" (1,1998,80)  ->  ውጤት "logp" (1,999,V)
+   ተጨማሪ ፋይሎች (ከ index.html ጎን): aligner_config.json, mel_filters.npy */
+(function (root) {
+  "use strict";
+
+  const SR = 16000, N_FFT = 400, HOP = 160, N_MELS = 80, N_BINS = 201;
+  const CHUNK_SEC = 20, M_FRAMES = 1998, FRAMES_PER_CHUNK = 999, FRAME_SEC = 0.02;
+  const MIN_TAIL_SEC = 0.5;
+
+  let cfg = null, fb = null, cosT = null, sinT = null, hann = null;
+
+  // ---- ሆሞፎን ማዋሃድ (ከ normalize_amharic.py ጋር ተመሳሳይ) ----
+  const HOMOPHONES = {};
+  [[0x1210, 0x1200], [0x1280, 0x1200], [0x1220, 0x1230], [0x12D0, 0x12A0], [0x1340, 0x1338]]
+    .forEach(([src, dst]) => { for (let i = 0; i < 7; i++) HOMOPHONES[String.fromCharCode(src + i)] = String.fromCharCode(dst + i); });
+
+  function parseNpy(buf) {
+    const u8 = new Uint8Array(buf);
+    if (u8[0] !== 0x93 || String.fromCharCode(u8[1], u8[2], u8[3], u8[4], u8[5]) !== "NUMPY") throw new Error("mel_filters.npy ልክ አይደለም");
+    const major = u8[6];
+    const dv = new DataView(buf);
+    const hlen = major === 1 ? dv.getUint16(8, true) : dv.getUint32(8, true);
+    const start = (major === 1 ? 10 : 12) + hlen;
+    const header = new TextDecoder().decode(u8.subarray(major === 1 ? 10 : 12, start));
+    const descr = (header.match(/'descr':\s*'([^']+)'/) || [])[1];
+    const shape = ((header.match(/'shape':\s*\(([^)]*)\)/) || [])[1] || "").split(",").map((s) => s.trim()).filter(Boolean).map(Number);
+    if (/True/.test((header.match(/'fortran_order':\s*(\w+)/) || [])[1] || "")) throw new Error("fortran_order አይደገፍም");
+    const bytes = buf.slice(start);
+    let data;
+    if (descr === "<f4") data = new Float32Array(bytes);
+    else if (descr === "<f8") data = Float64Array.from(new Float64Array(bytes));
+    else throw new Error("የ mel_filters dtype አይደገፍም: " + descr);
+    return { data, shape };
+  }
+
+  async function loadAssets(configUrl, filtersUrl) {
+    if (cfg && fb) return;
+    const r1 = await fetch(configUrl || "./aligner_config.json");
+    if (!r1.ok) throw new Error("aligner_config.json አልተገኘም (ከ index.html ጎን ጨምረው)");
+    const c = await r1.json();
+    const r2 = await fetch(filtersUrl || "./mel_filters.npy");
+    if (!r2.ok) throw new Error("mel_filters.npy አልተገኘም (ከ index.html ጎን ጨምረው)");
+    const npy = parseNpy(await r2.arrayBuffer());
+    if (npy.shape.length !== 2 || npy.shape[0] !== N_BINS || npy.shape[1] !== N_MELS) {
+      throw new Error("የ mel_filters ቅርጽ ልክ አይደለም: " + npy.shape.join("x"));
+    }
+    if (c.n_mels !== N_MELS || c.n_fft !== N_FFT || c.hop_length !== HOP || c.sample_rate !== SR) {
+      throw new Error("aligner_config.json መለኪያዎች ከ app ጋር አይመሳሰሉም");
+    }
+    cfg = c; fb = Float64Array.from(npy.data);
+
+    // DFT ሰንጠረዦች (ሲሜትሪን በመጠቀም: 201 x 201)
+    cosT = new Float64Array(N_BINS * N_BINS); sinT = new Float64Array(N_BINS * N_BINS);
+    for (let k = 0; k < N_BINS; k++) for (let n = 0; n < N_BINS; n++) {
+      const a = 2 * Math.PI * ((k * n) % N_FFT) / N_FFT;
+      cosT[k * N_BINS + n] = Math.cos(a); sinT[k * N_BINS + n] = Math.sin(a);
+    }
+    hann = new Float64Array(N_FFT);
+    for (let n = 0; n < N_FFT; n++) hann[n] = 0.5 - 0.5 * Math.cos(2 * Math.PI * n / N_FFT); // periodic Hann (torch ነባሪ)
+  }
+
+  // ከ torchaudio MelSpectrogram(center=False, power=2) + log(x+1e-6) + በቁራጭ mean/std normalization
+  function logMelChunk(seg, nMel) {
+    const out = new Float32Array(M_FRAMES * N_MELS);       // ከመጨረሻው በዜሮ ይሞላል
+    const raw = new Float64Array(nMel * N_MELS);
+    const a = new Float64Array(N_BINS), b = new Float64Array(N_BINS), pw = new Float64Array(N_BINS);
+    for (let f = 0; f < nMel; f++) {
+      const o = f * HOP;
+      a[0] = seg[o] * hann[0]; a[200] = seg[o + 200] * hann[200]; b[0] = 0; b[200] = 0;
+      for (let n = 1; n < 200; n++) {
+        const x1 = seg[o + n] * hann[n], x2 = seg[o + N_FFT - n] * hann[N_FFT - n];
+        a[n] = x1 + x2; b[n] = x1 - x2;
+      }
+      for (let k = 0; k < N_BINS; k++) {
+        let re = 0, im = 0; const base = k * N_BINS;
+        for (let n = 0; n < N_BINS; n++) { re += a[n] * cosT[base + n]; im += b[n] * sinT[base + n]; }
+        pw[k] = re * re + im * im;
+      }
+      for (let m = 0; m < N_MELS; m++) {
+        let s = 0;
+        for (let k = 0; k < N_BINS; k++) s += pw[k] * fb[k * N_MELS + m];
+        raw[f * N_MELS + m] = Math.log(s + 1e-6);
+      }
+    }
+    for (let m = 0; m < N_MELS; m++) {
+      let mean = 0; for (let f = 0; f < nMel; f++) mean += raw[f * N_MELS + m];
+      mean /= nMel;
+      let v = 0; for (let f = 0; f < nMel; f++) { const d = raw[f * N_MELS + m] - mean; v += d * d; }
+      const std = Math.sqrt(v / nMel + 1e-5);
+      for (let f = 0; f < nMel && f < M_FRAMES; f++) out[f * N_MELS + m] = (raw[f * N_MELS + m] - mean) / std;
+    }
+    return out;
+  }
+
+  async function computeEmissions(session, ort, samples, onProgress) {
+    if (!cfg) throw new Error("aligner ፋይሎች አልተጫኑም");
+    const CH = CHUNK_SEC * SR;
+    let n = Math.ceil(samples.length / CH);
+    if (n > 1 && samples.length - (n - 1) * CH < MIN_TAIL_SEC * SR) n--;
+    if (samples.length < N_FFT * 2) throw new Error("ድምጹ በጣም አጭር ነው");
+    const inName = session.inputNames[0], outName = session.outputNames[0];
+    const parts = []; let total = 0, V = 0;
+    for (let i = 0; i < n; i++) {
+      const off = i * CH;
+      const end = i === n - 1 ? samples.length : off + CH;      // የመጨረሻው ቁራጭ ጭራውን ይወስዳል
+      const seg = samples.subarray(off, Math.min(end, off + CH));
+      const nMel = Math.min(M_FRAMES, Math.floor((seg.length - N_FFT) / HOP) + 1);
+      await new Promise((r) => setTimeout(r, 0));               // UI እንዳይቆም
+      const mel = logMelChunk(seg, nMel);
+      const out = await session.run({ [inName]: new ort.Tensor("float32", mel, [1, M_FRAMES, N_MELS]) });
+      const t = out[outName];
+      const frames = t.dims[t.dims.length - 2]; V = t.dims[t.dims.length - 1];
+      const nValid = Math.min(frames, Math.floor((nMel - 1) / 2) + 1);
+      const part = new Float32Array(nValid * V);
+      part.set(t.data.subarray(0, nValid * V));
+      for (let k = 0; k < part.length; k++) if (!Number.isFinite(part[k])) throw new Error("ሞዴሉ ልክ ያልሆነ ውጤት መለሰ");
+      if (typeof t.dispose === "function") t.dispose();
+      parts.push(part); total += nValid;
+      if (onProgress) onProgress(i + 1, n);
+    }
+    const emissions = new Float32Array(total * V);
+    let o = 0; for (const p of parts) { emissions.set(p, o); o += p.length; }
+    return { emissions, frames: total, classes: V };
+  }
+
+  function frameTime(g) { const c = Math.floor(g / FRAMES_PER_CHUNK); return c * CHUNK_SEC + (g - c * FRAMES_PER_CHUNK) * FRAME_SEC; }
+
+  function wordIds(token) {
+    const ids = [];
+    for (const ch of token.normalize("NFC")) {
+      const c = HOMOPHONES[ch] || ch;
+      const id = cfg.vocab[c];
+      if (id !== undefined && c !== "|") ids.push(id);
+    }
+    return ids;
+  }
+
+  // እያንዳንዱ በክፍተት የተለየ ቃል የራሱ መግቢያ አለው (አንድ ረድፍ ቢሆንም)
+  function buildWords(lyricsText) {
+    const words = [];
+    lyricsText.split(/\r?\n/).forEach((line, idx) => {
+      line.trim().split(/\s+/).filter(Boolean).forEach((text, wi) => {
+        words.push({ line: idx + 1, word_index: wi + 1, text, romanized: text, tokens: wordIds(text) });
+      });
+    });
+    return words;
+  }
+
+  function bestPath(lp, T, V, states) {
+    const S = states.length, BL = cfg.blank, NEG = -Infinity;
+    const skip = new Uint8Array(S);
+    for (let s = 2; s < S; s++) skip[s] = states[s] !== BL && states[s] !== states[s - 2] ? 1 : 0;
+    const back = new Uint8Array(T * S);
+    let prev = new Float32Array(S).fill(NEG), cur = new Float32Array(S);
+    prev[0] = lp[states[0]]; prev[1] = lp[states[1]];
+    for (let t = 1; t < T; t++) {
+      const row = t * V, rb = t * S;
+      for (let s = 0; s < S; s++) {
+        let best = prev[s], ch = 0;
+        if (s >= 1 && prev[s - 1] > best) { best = prev[s - 1]; ch = 1; }
+        if (skip[s] && prev[s - 2] > best) { best = prev[s - 2]; ch = 2; }
+        back[rb + s] = ch; cur[s] = best + lp[row + states[s]];
+      }
+      const tmp = prev; prev = cur; cur = tmp;
+    }
+    let last = S - 1;
+    if (prev[S - 2] > prev[S - 1]) last = S - 2;
+    if (!Number.isFinite(prev[last])) throw new Error("ግጥሙ ለዚህ ድምጽ በጣም ረጅም ነው — ግጥሙ የዚህ ዘፈን መሆኑን አረጋግጥ");
+    const path = new Int32Array(T); path[T - 1] = last;
+    for (let t = T - 1; t > 0; t--) path[t - 1] = path[t] - back[t * S + path[t]];
+    return path;
+  }
+
+  function alignEmissions(lp, frames, V, words) {
+    const alignable = words.filter((w) => w.tokens.length > 0);
+    if (!alignable.length) throw new Error("ከግጥሙ ምንም የሚታወቅ የአማርኛ ፊደል አልተገኘም");
+    const delim = cfg.vocab["|"], BL = cfg.blank;
+    const target = [], owner = [];
+    alignable.forEach((w, k) => {
+      if (target.length) { target.push(delim); owner.push(-1); }
+      for (const t of w.tokens) { target.push(t); owner.push(k); }
+    });
+    if (target.length >= frames) throw new Error("ግጥሙ ለድምጹ በጣም ረጅም ነው");
+    const S = 2 * target.length + 1;
+    const states = new Int32Array(S).fill(BL);
+    const wordOfState = new Int32Array(S).fill(-1);
+    for (let i = 0; i < target.length; i++) { states[2 * i + 1] = target[i]; wordOfState[2 * i + 1] = owner[i]; }
+
+    const path = bestPath(lp, frames, V, states);
+    const first = new Int32Array(alignable.length).fill(-1), lastF = new Int32Array(alignable.length).fill(-1);
+    const cs = new Float64Array(alignable.length), cn = new Int32Array(alignable.length);
+    for (let t = 0; t < frames; t++) {
+      const st = path[t], w = wordOfState[st];
+      if (w >= 0) {
+        if (first[w] < 0) first[w] = t;
+        lastF[w] = t; cs[w] += Math.exp(lp[t * V + states[st]]); cn[w]++;
+      }
+    }
+    const timed = new Map();
+    alignable.forEach((w, k) => {
+      if (first[k] < 0) throw new Error("ቃሉን ማጣጣም አልተቻለም: " + w.text);
+      timed.set(w, {
+        start: Math.round(frameTime(first[k]) * 1000) / 1000,
+        end: Math.round(frameTime(lastF[k] + 1) * 1000) / 1000,
+        conf: Math.round((cs[k] / cn[k]) * 100) / 100
+      });
+    });
+    let cursor = 0;
+    return words.map((w) => {
+      const t = timed.get(w);
+      if (t) cursor = t.end;
+      return { line: w.line, word_index: w.word_index, text: w.text, romanized: w.romanized,
+               start: t ? t.start : cursor, end: t ? t.end : cursor, conf: t ? t.conf : 0 };
+    });
+  }
+
+  root.LyrivoStudent = { loadAssets, computeEmissions, buildWords, alignEmissions, parseNpy };
+  if (typeof module !== "undefined") module.exports = root.LyrivoStudent;
+})(typeof window !== "undefined" ? window : globalThis);
+
 /* ===== app ===== */
 
 // ORT ከ CDN ካልተጫነ (ኢንተርኔት የለም) ከ ./ort/ ይጫናል
@@ -387,6 +608,7 @@ async function saveModelToDevice(file) {
         req.onsuccess = () => {
             cachedOrtSession = null;
             cachedSessionSignature = "";
+            try { emissionJobs.clear(); } catch (e) { /* ignore */ }
             resolve(record);
         };
         req.onerror = () => reject(req.error || new Error("Failed to save model file."));
@@ -1063,15 +1285,21 @@ function getEmissionsForSong(file, onStatus) {
     if (emissionJobs.has(key)) return emissionJobs.get(key);
 
     const job = (async () => {
-        const cached = await idbGet(`emis:${key}`).catch(() => null);
-        if (cached && cached.buf && cached.frames > 0) {
-            return { emissions: new Float32Array(cached.buf), frames: cached.frames, samplesLength: cached.samplesLength };
-        }
-
         const modelRecord = await getSavedModelRecord();
         if (!modelRecord || !modelRecord.blob) {
             throw new Error("ሞዴል አልተገኘም። 'Save MMS Model' እንደገና ንካ።");
         }
+        // cache ቁልፍ ሞዴሉን ያካትታል: ሞዴል ሲቀየር የቀድሞው ውጤት እንዳይደባለቅ
+        const modelSig = `${modelRecord.name}:${modelRecord.size}:${modelRecord.savedAt}`;
+        const cacheKey = `emis2:${modelSig}:${key}`;
+        const cached = await idbGet(cacheKey).catch(() => null);
+        if (cached && cached.buf && cached.frames > 0) {
+            return {
+                emissions: new Float32Array(cached.buf), frames: cached.frames,
+                samplesLength: cached.samplesLength, kind: cached.kind || "mms", classes: cached.classes || 28
+            };
+        }
+
         await ensureOrt();
         await acquireWakeLock();
         try {
@@ -1079,20 +1307,28 @@ function getEmissionsForSong(file, onStatus) {
             const decoded = await decodeAudioTo16kMono(file);
             say("ሞዴሉን በመጫን ላይ... (የመጀመሪያ ጊዜ ይቆያል)");
             const session = await getOrCreateOnnxSession(modelRecord);
+            const isStudent = session.inputNames[0] === "mel";   // የእኛ የአማርኛ aligner
 
             const t0 = performance.now();
-            const { emissions, frames } = await LyrivoAlign.computeEmissions(
-                session, ort, decoded.samples,
-                (done, total) => {
-                    const elapsed = (performance.now() - t0) / 1000;
-                    const eta = elapsed / done * (total - done);
-                    say(`ድምጹን በመተንተን ላይ... ${done}/${total} · የቀረው ~${formatETA(eta)}`);
-                }
-            );
-            const result = { emissions, frames, samplesLength: decoded.samples.length };
-            idbPut(`emis:${key}`, {
-                buf: emissions.buffer.slice(0), frames, samplesLength: result.samplesLength,
-                savedAt: new Date().toISOString()
+            const progress = (done, total) => {
+                const elapsed = (performance.now() - t0) / 1000;
+                const eta = elapsed / done * (total - done);
+                say(`ድምጹን በመተንተን ላይ... ${done}/${total} · የቀረው ~${formatETA(eta)}`);
+            };
+
+            let result;
+            if (isStudent) {
+                say("የአማርኛ aligner ፋይሎችን በመጫን ላይ...");
+                await LyrivoStudent.loadAssets("./aligner_config.json", "./mel_filters.npy");
+                const r = await LyrivoStudent.computeEmissions(session, ort, decoded.samples, progress);
+                result = { emissions: r.emissions, frames: r.frames, classes: r.classes, kind: "student", samplesLength: decoded.samples.length };
+            } else {
+                const r = await LyrivoAlign.computeEmissions(session, ort, decoded.samples, progress);
+                result = { emissions: r.emissions, frames: r.frames, classes: 28, kind: "mms", samplesLength: decoded.samples.length };
+            }
+            idbPut(cacheKey, {
+                buf: result.emissions.buffer.slice(0), frames: result.frames, samplesLength: result.samplesLength,
+                kind: result.kind, classes: result.classes, savedAt: new Date().toISOString()
             }).catch(() => {});
             return result;
         } finally {
@@ -1225,20 +1461,6 @@ if (generateTimingsBtn) {
             return;
         }
 
-        try {
-            await LyrivoAlign.loadFidelTable("./fidel_table.json");
-        } catch (e) {
-            if (timingGenerationStatus) timingGenerationStatus.textContent = `ስህተት: ${e.message}`;
-            return;
-        }
-        const words = LyrivoAlign.buildWords(lyrics);
-        if (words.length === 0) {
-            if (timingGenerationStatus) {
-                timingGenerationStatus.textContent = "በግጥሙ ውስጥ ምንም ቃላት አልተገኙም።";
-            }
-            return;
-        }
-
         generateTimingsBtn.disabled = true;
 
         try {
@@ -1256,7 +1478,7 @@ if (generateTimingsBtn) {
             const setStatus = (msg) => {
                 if (timingGenerationStatus) timingGenerationStatus.textContent = `1/2 ${msg}`;
             };
-            const { emissions, frames, samplesLength } = await getEmissionsForSong(audioFile, setStatus);
+            const { emissions, frames, samplesLength, kind, classes } = await getEmissionsForSong(audioFile, setStatus);
             const samples = { length: samplesLength };
 
             if (timingGenerationStatus) {
@@ -1264,7 +1486,17 @@ if (generateTimingsBtn) {
             }
             await new Promise((r) => setTimeout(r, 30));
 
-            const wordTimings = LyrivoAlign.alignEmissions(emissions, frames, words, samples.length);
+            let wordTimings;
+            if (kind === "student") {
+                const sWords = LyrivoStudent.buildWords(lyrics);
+                if (sWords.length === 0) throw new Error("በግጥሙ ውስጥ ምንም ቃላት አልተገኙም።");
+                wordTimings = LyrivoStudent.alignEmissions(emissions, frames, classes, sWords);
+            } else {
+                await LyrivoAlign.loadFidelTable("./fidel_table.json");
+                const words = LyrivoAlign.buildWords(lyrics);
+                if (words.length === 0) throw new Error("በግጥሙ ውስጥ ምንም ቃላት አልተገኙም።");
+                wordTimings = LyrivoAlign.alignEmissions(emissions, frames, words, samples.length);
+            }
 
             nextPhraseId = 1;
             phrases = wordTimings.map(w => ({
